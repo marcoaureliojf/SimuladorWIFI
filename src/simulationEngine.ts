@@ -1,0 +1,838 @@
+import { MaterialType, MATERIALS, RouterSource, SimulationStats, VisualizationMode } from './types';
+
+export class SimulationEngine {
+  public width: number;
+  public height: number;
+
+  // Numerical simulation grids (Float32Array)
+  public u: Float32Array;       // Current wave amplitude
+  public prev_u: Float32Array;  // Previous wave amplitude
+  public next_u: Float32Array;  // Buffer for next wave step (double-buffering)
+  public c_sq: Float32Array;    // Grid of wave speed squared (c^2)
+  public damping: Float32Array; // Grid of wave damping / attenuation
+  public heatmap: Float32Array; // Accumulated time-average wave intensity
+  public obstacle: Uint8Array;  // Grid of obstacle material type ids
+
+  // Map obstacle code to numeric representation
+  public readonly airCode = 0;
+  public readonly woodCode = 1;
+  public readonly glassCode = 2;
+  public readonly brickCode = 3;
+  public readonly concreteCode = 4;
+
+  public sources: RouterSource[] = [];
+  public time = 0;
+  public dbThreshold = -65; // dB threshold for determining dead-zone vs coverage
+  private boundaryPadding = 15; // Absorbing Boundary Layer thickness
+
+  constructor(width = 200, height = 130) {
+    this.width = width;
+    this.height = height;
+
+    const size = width * height;
+    this.u = new Float32Array(size);
+    this.prev_u = new Float32Array(size);
+    this.next_u = new Float32Array(size);
+    this.c_sq = new Float32Array(size);
+    this.damping = new Float32Array(size);
+    this.heatmap = new Float32Array(size);
+    this.obstacle = new Uint8Array(size);
+
+    this.resetSimulationState();
+  }
+
+  // Resets only the wave amplitudes and heatmap, keeping obstacles
+  public resetWaveField(): void {
+    this.u.fill(0);
+    this.prev_u.fill(0);
+    this.next_u.fill(0);
+    this.heatmap.fill(0);
+    this.time = 0;
+  }
+
+  // Resets everything, including obstacles, back to default blank air
+  public resetSimulationState(): void {
+    this.resetWaveField();
+    this.obstacle.fill(this.airCode);
+    this.recalculatePhysicsGrids();
+  }
+
+  // Recalculates speeds and damping layers based on obstacles and boundary absorbing layers
+  public recalculatePhysicsGrids(): void {
+    const w = this.width;
+    const h = this.height;
+
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const idx = y * w + x;
+        const matType = this.getMaterialFromCode(this.obstacle[idx]);
+        const props = MATERIALS[matType];
+
+        // Base wave speed for material. Air maximum is c=0.5.
+        // We divide c by the material's refractive index.
+        const c = 0.52 / props.refractiveIndex;
+        let cell_c_sq = c * c;
+
+        // Base attenuation/damping for material
+        let cell_damping = props.attenuation;
+
+        // ABSORBING BOUNDARY LAYER (PML-like Damping Layer to prevent reflection at borders)
+        // Check distance to closest boundary
+        const dx = Math.min(x, w - 1 - x);
+        const dy = Math.min(y, h - 1 - y);
+        const distToBorder = Math.min(dx, dy);
+
+        if (distToBorder < this.boundaryPadding) {
+          // Damping rises non-linearly towards the outer border
+          const t = (this.boundaryPadding - distToBorder) / this.boundaryPadding; // 0 to 1
+          const boundaryDamping = 0.42 * (t * t); // Quadratically increasing damping
+          cell_damping = Math.max(cell_damping, boundaryDamping);
+
+          // Slowly reduce wave velocity near the border to absorb waves and prevent backscatter
+          const speedReduction = 1.0 - 0.4 * t;
+          cell_c_sq *= speedReduction * speedReduction;
+        }
+
+        this.c_sq[idx] = cell_c_sq;
+        this.damping[idx] = cell_damping;
+      }
+    }
+  }
+
+  // FDTD Core Wave Propagation Equation Solver Step
+  public stepPhysics(): void {
+    this.time++;
+    const w = this.width;
+    const h = this.height;
+
+    // 1. Solve Wave Equation update for all internal grid points with double-buffering
+    // Skip borders to avoid out-of-bounds, since the absorbing layer handles margin points
+    for (let y = 1; y < h - 1; y++) {
+      const rowOffset = y * w;
+      const prevRowOffset = rowOffset - w;
+      const nextRowOffset = rowOffset + w;
+
+      for (let x = 1; x < w - 1; x++) {
+        const idx = rowOffset + x;
+
+        const u_curr = this.u[idx];
+        const u_prev = this.prev_u[idx];
+        const c_2 = this.c_sq[idx];
+        const g = this.damping[idx];
+
+        // Isotropic discrete Laplacian operator using values from current timestep 'u'
+        const laplacian = (
+          this.u[idx + 1] +
+          this.u[idx - 1] +
+          this.u[prevRowOffset + x] +
+          this.u[nextRowOffset + x] -
+          4.0 * u_curr
+        );
+
+        // Standard second-order accurate wave equation with absorption:
+        // u_next = (2 * u_curr - (1 - g) * u_prev + c_sq * laplacian) / (1 + g)
+        let u_next = (2.0 * u_curr - (1.0 - g) * u_prev + c_2 * laplacian) / (1.0 + g);
+
+        // Clamping to avoid numerical blowups in floating points near intense sources:
+        if (u_next > 6.0) u_next = 6.0;
+        else if (u_next < -6.0) u_next = -6.0;
+
+        this.next_u[idx] = u_next;
+      }
+    }
+
+    // Explicitly decay the outer 1-pixel boundary shell in next_u to prevent any edge reflection artifacts
+    for (let x = 0; x < w; x++) {
+      this.next_u[x] = this.u[x] * 0.95;
+      this.next_u[(h - 1) * w + x] = this.u[(h - 1) * w + x] * 0.95;
+    }
+    for (let y = 1; y < h - 1; y++) {
+      this.next_u[y * w] = this.u[y * w] * 0.95;
+      this.next_u[y * w + (w - 1)] = this.u[y * w + (w - 1)] * 0.95;
+    }
+
+    // Swap wave buffer arrays: prev_u <- u <- next_u
+    const temp = this.prev_u;
+    this.prev_u = this.u;
+    this.u = this.next_u;
+    this.next_u = temp;
+
+    // 2. Drive the active Wifi sources (routers) with sinusoidal signal
+    const frequencyFactor = 0.16; // constant for scaling UI frequencies
+    this.sources.forEach(src => {
+      if (!src.enabled) return;
+      const idx = src.y * w + src.x;
+      if (idx >= 0 && idx < w * h) {
+        // Source function: A * sin(omega * t + phase)
+        // Frequencies of 2.4 / 5 / 6 GHz map to higher omega frequencies
+        const omega = src.frequency * frequencyFactor;
+        const waveValue = src.power * Math.sin(omega * this.time + src.phaseOffset);
+        
+        // Soft-source injection: we append/limit values to allow reflections to pass through naturally,
+        // matching real physical antennas instead of treating them like metal reflectors/hard obstacles.
+        this.u[idx] = Math.max(-6.0, Math.min(6.0, this.u[idx] + waveValue));
+      }
+    });
+
+    // 3. Accumulate Heatmap (Time-averaged signal intensity)
+    // Moving average of amplitude squared: I_new = I_old * alpha + u^2 * (1 - alpha)
+    const emaAlpha = 0.985;
+    const invAlpha = 1.0 - emaAlpha;
+    for (let i = 0; i < w * h; i++) {
+      const u2 = this.u[i] * this.u[i];
+      this.heatmap[i] = (this.heatmap[i] * emaAlpha) + (u2 * invAlpha);
+    }
+  }
+
+  // Draw obstacles using coordinates
+  public drawObstacleLine(x1: number, y1: number, x2: number, y2: number, mat: MaterialType, thickness = 2): void {
+    const code = this.getMaterialCode(mat);
+    const steps = Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1)) * 2;
+    const w = this.width;
+    const h = this.height;
+
+    for (let i = 0; i <= steps; i++) {
+      const t = steps === 0 ? 0 : i / steps;
+      const rx = Math.round(x1 + (x2 - x1) * t);
+      const ry = Math.round(y1 + (y2 - y1) * t);
+
+      // Draw obstacle with designated thickness
+      const th = Math.max(0, Math.floor((thickness - 1) / 2));
+      for (let dy = -th; dy <= th; dy++) {
+        for (let dx = -th; dx <= th; dx++) {
+          const px = rx + dx;
+          const py = ry + dy;
+          if (px >= 0 && px < w && py >= 0 && py < h) {
+            this.obstacle[py * w + px] = code;
+          }
+        }
+      }
+    }
+
+    this.recalculatePhysicsGrids();
+  }
+
+  // Draw obstacle rectangles
+  public drawObstacleRect(x1: number, y1: number, x2: number, y2: number, mat: MaterialType): void {
+    const code = this.getMaterialCode(mat);
+    const startX = Math.min(x1, x2);
+    const endX = Math.max(x1, x2);
+    const startY = Math.min(y1, y2);
+    const endY = Math.max(y1, y2);
+
+    const w = this.width;
+    const h = this.height;
+
+    for (let y = startY; y <= endY; y++) {
+      for (let x = startX; x <= endX; x++) {
+        if (x >= 0 && x < w && y >= 0 && y < h) {
+          this.obstacle[y * w + x] = code;
+        }
+      }
+    }
+
+    this.recalculatePhysicsGrids();
+  }
+
+  // Erases obstacles in a radius
+  public eraseCircle(cx: number, cy: number, radius: number): void {
+    const w = this.width;
+    const h = this.height;
+    const r2 = radius * radius;
+
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        const x = cx + dx;
+        const y = cy + dy;
+        if (x >= 0 && x < w && y >= 0 && y < h) {
+          if (dx * dx + dy * dy <= r2) {
+            this.obstacle[y * w + x] = this.airCode;
+          }
+        }
+      }
+    }
+
+    this.recalculatePhysicsGrids();
+  }
+
+  // Helper code translators
+  public getMaterialCode(mat: MaterialType): number {
+    switch (mat) {
+      case 'wood': return this.woodCode;
+      case 'glass': return this.glassCode;
+      case 'brick': return this.brickCode;
+      case 'concrete': return this.concreteCode;
+      default: return this.airCode;
+    }
+  }
+
+  public getMaterialFromCode(code: number): MaterialType {
+    switch (code) {
+      case this.woodCode: return 'wood';
+      case this.glassCode: return 'glass';
+      case this.brickCode: return 'brick';
+      case this.concreteCode: return 'concrete';
+      default: return 'air';
+    }
+  }
+
+  // Maps floorplan image onto simulation grid
+  public loadFromFloorPlanData(imageData: ImageData): void {
+    const canvasWidth = imageData.width;
+    const canvasHeight = imageData.height;
+    const pixels = imageData.data;
+
+    const targetWidth = this.width;
+    const targetHeight = this.height;
+
+    // Resample the floorplan onto our simulation grid coordinates
+    for (let y = 0; y < targetHeight; y++) {
+      for (let x = 0; x < targetWidth; x++) {
+        // Map target grid to source floorplan coords
+        const srcX = Math.floor((x / targetWidth) * canvasWidth);
+        const srcY = Math.floor((y / targetHeight) * canvasHeight);
+        const srcIdx = (srcY * canvasWidth + srcX) * 4;
+
+        const r = pixels[srcIdx];
+        const g = pixels[srcIdx + 1];
+        const b = pixels[srcIdx + 2];
+        const a = pixels[srcIdx + 3];
+
+        let finalMaterial: MaterialType = 'air';
+
+        if (a < 65) {
+          // Highly transparent is treated as air
+          finalMaterial = 'air';
+        } else {
+          // Calculate Euclidean distances to canonical colors
+          // 1. Red: Wood - rgb(255, 0, 0)
+          // 2. Green: Glass - rgb(0, 255, 0)
+          // 3. Blue: Brick - rgb(0, 0, 255)
+          // 4. White: Concrete - rgb(255, 255, 255)
+          // 5. Dark Air / Null Space - rgb(18, 18, 18) (to avoid converting background lines)
+
+          const dWood = Math.pow(r - 255, 2) + Math.pow(g - 0, 2) + Math.pow(b - 0, 2);
+          const dGlass = Math.pow(r - 0, 2) + Math.pow(g - 255, 2) + Math.pow(b - 0, 2);
+          const dBrick = Math.pow(r - 0, 2) + Math.pow(g - 0, 2) + Math.pow(b - 255, 2);
+          const dConcrete = Math.pow(r - 255, 2) + Math.pow(g - 255, 2) + Math.pow(b - 255, 2);
+          const dAir = Math.pow(r - 18, 2) + Math.pow(g - 18, 2) + Math.pow(b - 18, 2);
+
+          // Find the minimum distance
+          const minDist = Math.min(dWood, dGlass, dBrick, dConcrete, dAir);
+
+          if (minDist === dAir) {
+            finalMaterial = 'air';
+          } else if (minDist === dWood) {
+            finalMaterial = 'wood';
+          } else if (minDist === dGlass) {
+            finalMaterial = 'glass';
+          } else if (minDist === dBrick) {
+            finalMaterial = 'brick';
+          } else {
+            finalMaterial = 'concrete';
+          }
+        }
+
+        this.obstacle[y * targetWidth + x] = this.getMaterialCode(finalMaterial);
+      }
+    }
+
+    this.recalculatePhysicsGrids();
+    this.resetWaveField();
+  }
+
+  // Generate Procedural Presets (Apartamento, Big House, or Office Divisórias)
+  public loadProceduralPreset(presetId: 'apartment' | 'house' | 'office' | 'empty'): void {
+    this.resetSimulationState();
+    const w = this.width;
+    const h = this.height;
+
+    // Outer boundary walls (Concrete pillars on the corners, brick outer walls)
+    // Draw thick concrete columns in corners
+    this.drawObstacleRect(0, 0, 8, 8, 'concrete');
+    this.drawObstacleRect(w - 9, 0, w - 1, 8, 'concrete');
+    this.drawObstacleRect(0, h - 9, 8, h - 1, 'concrete');
+    this.drawObstacleRect(w - 9, h - 9, w - 1, h - 1, 'concrete');
+
+    // Outer boundary walls: Concrete
+    this.drawObstacleLine(8, 2, w - 9, 2, 'concrete', 3);
+    this.drawObstacleLine(8, h - 3, w - 9, h - 3, 'concrete', 3);
+    this.drawObstacleLine(2, 8, 2, h - 9, 'concrete', 3);
+    this.drawObstacleLine(w - 3, 8, w - 3, h - 9, 'concrete', 3);
+
+    // Empty template does not place interior walls
+    if (presetId === 'empty') {
+      this.recalculatePhysicsGrids();
+      return;
+    }
+
+    if (presetId === 'apartment') {
+      // APARTAMENTO COMPACTO
+      // Structural pillars
+      this.drawObstacleRect(Math.floor(w * 0.33), 0, Math.floor(w * 0.33) + 4, 6, 'concrete');
+      this.drawObstacleRect(Math.floor(w * 0.66), 0, Math.floor(w * 0.66) + 4, 6, 'concrete');
+      this.drawObstacleRect(Math.floor(w * 0.33), h - 7, Math.floor(w * 0.33) + 4, h - 1, 'concrete');
+      this.drawObstacleRect(Math.floor(w * 0.66), h - 7, Math.floor(w * 0.66) + 4, h - 1, 'concrete');
+
+      // Suite Bedroom (Upper Right, 60% wide, 50% high)
+      // Bedroom Wall from right to left
+      const bedWallX = Math.floor(w * 0.55);
+      const bedWallY = Math.floor(h * 0.45);
+      this.drawObstacleLine(bedWallX, 3, bedWallX, bedWallY, 'brick', 4);
+      this.drawObstacleLine(bedWallX, bedWallY, w - 3, bedWallY, 'brick', 4);
+      // Bedroom door (Wood - red)
+      this.drawObstacleLine(bedWallX, bedWallY - 14, bedWallX, bedWallY - 2, 'wood', 3); // door
+
+      // Bathroom (In suite: bottom right corner, let's say X from 0.75w to w, Y from 0.45h to h)
+      const bathWallX = Math.floor(w * 0.75);
+      this.drawObstacleLine(bathWallX, bedWallY, bathWallX, h - 3, 'brick', 4);
+      // Bathroom door
+      this.drawObstacleLine(bathWallX + 3, bedWallY, bathWallX + 13, bedWallY, 'wood', 3);
+
+      // Living Room & Kitchen (Left side and bottom center)
+      // Separation of Kitchen / Hall (Left center wall)
+      const kitchenY = Math.floor(h * 0.5);
+      this.drawObstacleLine(3, kitchenY, Math.floor(w * 0.35), kitchenY, 'brick', 4);
+      // Kitchen pass door
+      this.drawObstacleLine(Math.floor(w * 0.23), kitchenY, Math.floor(w * 0.34), kitchenY, 'wood', 2);
+
+      // Large glass window on Living Room left wall (Green)
+      this.drawObstacleLine(2, Math.floor(h * 0.15), 2, Math.floor(h * 0.4), 'glass', 4);
+
+      // Bedroom balcony glass sliding door
+      this.drawObstacleLine(w - 3, Math.floor(h * 0.15), w - 3, Math.floor(h * 0.35), 'glass', 4);
+
+    } else if (presetId === 'house') {
+      // CASA GRANDE (3 Rooms, central corridor)
+      const corrY = Math.floor(h * 0.4);
+      const corrY2 = Math.floor(h * 0.58);
+
+      // Hallway longitudinal walls
+      this.drawObstacleLine(3, corrY, Math.floor(w * 0.8), corrY, 'brick', 4);
+      this.drawObstacleLine(Math.floor(w * 0.2), corrY2, w - 3, corrY2, 'brick', 4);
+
+      // Room 1 (Upper Left)
+      const room1X = Math.floor(w * 0.35);
+      this.drawObstacleLine(room1X, 3, room1X, corrY, 'brick', 4);
+      // Door room 1
+      this.drawObstacleLine(room1X - 10, corrY, room1X - 2, corrY, 'wood', 3);
+
+      // Room 2 (Upper Middle)
+      const room2X = Math.floor(w * 0.7);
+      this.drawObstacleLine(room2X, 3, room2X, corrY, 'brick', 4);
+      // Door room 2
+      this.drawObstacleLine(room2X - 10, corrY, room2X - 2, corrY, 'wood', 3);
+
+      // Room 3 (Lower Left, X from 0 to 0.45w, Y from corrY2 to h)
+      const room3X = Math.floor(w * 0.45);
+      this.drawObstacleLine(room3X, corrY2, room3X, h - 3, 'brick', 4);
+      // Door room 3
+      this.drawObstacleLine(room3X + 2, corrY2, room3X + 11, corrY2, 'wood', 3);
+
+      // Big concrete garage separation wall on the left
+      this.drawObstacleLine(Math.floor(w * 0.2), corrY2, Math.floor(w * 0.2), h - 3, 'concrete', 5);
+
+      // Double Glass windows in structural segments
+      this.drawObstacleLine(Math.floor(w * 0.15), 2, Math.floor(w * 0.28), 2, 'glass', 3);
+      this.drawObstacleLine(Math.floor(w * 0.5), 2, Math.floor(w * 0.62), 2, 'glass', 3);
+      this.drawObstacleLine(w - 3, Math.floor(h * 0.65), w - 3, Math.floor(h * 0.85), 'glass', 4);
+
+    } else if (presetId === 'office') {
+      // ESCRITÓRIO COM DIVISÓRIAS (Pillars and Glass Cabins)
+      // Central Concrete Server Room Core (where Wifi high attenuation is interesting to test)
+      const coreX1 = Math.floor(w * 0.42);
+      const coreX2 = Math.floor(w * 0.58);
+      const coreY1 = Math.floor(h * 0.35);
+      const coreY2 = Math.floor(h * 0.65);
+
+      this.drawObstacleRect(coreX1, coreY1, coreX2, coreY2, 'concrete');
+      // Thin wooden doors for server room
+      this.drawObstacleLine(coreX1 + 5, coreY2, coreX1 + 13, coreY2, 'wood', 2);
+
+      // Rows of Glass cabins (Office open spaces with glass partitions)
+      // Left side cabins (3 cabins separated by glass)
+      const cabin1X = Math.floor(w * 0.25);
+      this.drawObstacleLine(cabin1X, 3, cabin1X, h - 3, 'brick', 2); // Central corridor divider
+
+      // Compartments on left
+      const c1Y = Math.floor(h * 0.33);
+      const c2Y = Math.floor(h * 0.66);
+      this.drawObstacleLine(3, c1Y, cabin1X, c1Y, 'glass', 3);
+      this.drawObstacleLine(3, c2Y, cabin1X, c2Y, 'glass', 3);
+
+      // Wooden doors for left cabins
+      this.drawObstacleLine(cabin1X, c1Y - 10, cabin1X, c1Y - 2, 'wood', 2);
+      this.drawObstacleLine(cabin1X, c2Y - 10, cabin1X, c2Y - 2, 'wood', 2);
+
+      // Right side cabins (divided with wood and glass mix)
+      const cabin2X = Math.floor(w * 0.75);
+      this.drawObstacleLine(cabin2X, 3, cabin2X, h - 3, 'glass', 3);
+
+      this.drawObstacleLine(cabin2X, c1Y, w - 3, c1Y, 'wood', 3);
+      this.drawObstacleLine(cabin2X, c2Y, w - 3, c2Y, 'glass', 3);
+
+      // Modern conference room sliding glass door on the bottom right
+      this.drawObstacleLine(cabin2X + 6, h - 3, w - 10, h - 3, 'glass', 4);
+    }
+
+    this.recalculatePhysicsGrids();
+  }
+
+  // Generates real-time statistics of the Wifi signal distribution across the grid
+  public getSimulationStats(): SimulationStats {
+    const w = this.width;
+    const h = this.height;
+    const size = w * h;
+
+    let usableCellsCount = 0;
+    let signalCellsCount = 0; // count of cells with intensity above coverage limit
+    let deadZoneCellsCount = 0; // count of cells with dead zone intensity
+    let totalSignalSum = 0;
+    let maxSignal = 0;
+    let obstacleCellsCount = 0;
+
+    // Loop through cells inside bound box to exclude borders which are damped anyway
+    const pad = this.boundaryPadding;
+    for (let y = pad; y < h - pad; y++) {
+      for (let x = pad; x < w - pad; x++) {
+        const idx = y * w + x;
+        const o = this.obstacle[idx];
+
+        if (o !== this.airCode) {
+          obstacleCellsCount++;
+          continue; // Don't count signal inside thick walls
+        }
+
+        usableCellsCount++;
+        const val = this.heatmap[idx];
+        totalSignalSum += val;
+        if (val > maxSignal) maxSignal = val;
+
+        // Convert the exponential intensity to a relative dB signal value
+        // Standard mapping: let's map heat = 0..1 to dB range from -95dB (worst) to -30dB (best)
+        const db = this.valueToDb(val);
+
+        if (db >= this.dbThreshold) {
+          signalCellsCount++;
+        } else {
+          deadZoneCellsCount++;
+        }
+      }
+    }
+
+    const totalStatsCells = (w - 2 * pad) * (h - 2 * pad);
+    const avgSignalValue = usableCellsCount > 0 ? totalSignalSum / usableCellsCount : 0;
+
+    return {
+      coveragePercent: usableCellsCount > 0 ? Math.round((signalCellsCount / usableCellsCount) * 100) : 0,
+      deadZonePercent: usableCellsCount > 0 ? Math.round((deadZoneCellsCount / usableCellsCount) * 100) : 0,
+      avgSignalDb: Math.round(this.valueToDb(avgSignalValue)),
+      maxSignalDb: Math.round(this.valueToDb(maxSignal)),
+      totalObstaclesPercent: Math.round((obstacleCellsCount / totalStatsCells) * 100)
+    };
+  }
+
+  // Coverts raw simulation heat intensity values to a human readable dB scale
+  public valueToDb(val: number): number {
+    if (val <= 1e-8) return -95;
+    // Logarithmic mapping: intensity value between 0.0 and 2.0
+    // Math.log10(val) gives a nice decibel-like curve
+    const db = 10 * Math.log10(val) - 28; // calibrated multiplier
+    return Math.max(-95, Math.min(-30, db));
+  }
+
+  // Core Canvas rendering routine
+  // Renders the combined layers onto an HTML Canvas 2D Context
+  public renderToCanvas(
+    ctx: CanvasRenderingContext2D,
+    mode: VisualizationMode,
+    selectedTool: string,
+    isDrawing: boolean,
+    drawStart: { x: number; y: number } | null,
+    drawEnd: { x: number; y: number } | null,
+    selectedMaterial: MaterialType,
+    selectedRouterId?: string | null
+  ): void {
+    const w = this.width;
+    const h = this.height;
+
+    // Create an internal ImageData to write pixels directly and fast
+    const imgData = ctx.createImageData(w, h);
+    const d = imgData.data;
+
+    // Heatmap color mapper helper
+    // Returns [r, g, b] based on thermal map gradient: Blue -> Cyan -> Green -> Yellow -> Orange -> Red -> White
+    const getHeatColor = (val: number): [number, number, number] => {
+      // Map to 0-1
+      const normalized = Math.min(1.0, Math.pow(val * 4.5, 0.45)); // Gamma scaling to boost visual range
+
+      if (normalized <= 0.05) {
+        // Cold space (no connection / very low signal): deep cosmic indigo/violet
+        const t = normalized / 0.05;
+        return [
+          Math.floor(15 * (1 - t) + 12 * t),
+          Math.floor(15 * (1 - t) + 12 * t),
+          Math.floor(30 * (1 - t) + 55 * t)
+        ];
+      } else if (normalized < 0.25) {
+        // Indigo to Dark Blue
+        const t = (normalized - 0.05) / 0.2;
+        return [
+          Math.floor(12 * (1 - t) + 15 * t),
+          Math.floor(12 * (1 - t) + 60 * t),
+          Math.floor(55 * (1 - t) + 180 * t)
+        ];
+      } else if (normalized < 0.45) {
+        // Blue to Vibrant Cyan/Teal
+        const t = (normalized - 0.25) / 0.2;
+        return [
+          Math.floor(15 * (1 - t) + 10 * t),
+          Math.floor(60 * (1 - t) + 190 * t),
+          Math.floor(180 * (1 - t) + 210 * t)
+        ];
+      } else if (normalized < 0.65) {
+        // Cyan to bright Emerald Green
+        const t = (normalized - 0.45) / 0.2;
+        return [
+          Math.floor(10 * (1 - t) + 34 * t),
+          Math.floor(190 * (1 - t) + 197 * t),
+          Math.floor(210 * (1 - t) + 94 * t)
+        ];
+      } else if (normalized < 0.85) {
+        // Green to glowing Golden Yellow
+        const t = (normalized - 0.65) / 0.2;
+        return [
+          Math.floor(34 * (1 - t) + 245 * t),
+          Math.floor(197 * (1 - t) + 158 * t),
+          Math.floor(94 * (1 - t) + 11 * t)
+        ];
+      } else {
+        // Yellow to energetic crimson red/white
+        const t = (normalized - 0.85) / 0.15;
+        return [
+          Math.floor(245 * (1 - t) + 239 * t),
+          Math.floor(158 * (1 - t) + 35 * t),
+          Math.floor(11 * (1 - t) + 35 * t)
+        ];
+      }
+    };
+
+    // Write pixels to ImageData
+    for (let y = 0; y < h; y++) {
+      const rowOffset = y * w;
+      for (let x = 0; x < w; x++) {
+        const idx = rowOffset + x;
+        const pixelIdx = idx * 4;
+
+        const obs = this.obstacle[idx];
+        const uVal = this.u[idx];
+        const heatVal = this.heatmap[idx];
+
+        // 1. Determine base material color
+        let r_base = 12; // Beautiful deep space grid base
+        let g_base = 12;
+        let b_base = 18;
+        let opacity_base = 255;
+
+        const isWall = obs !== this.airCode;
+        if (isWall) {
+          const matType = this.getMaterialFromCode(obs);
+          const matProps = MATERIALS[matType];
+          r_base = matProps.rgb[0];
+          g_base = matProps.rgb[1];
+          b_base = matProps.rgb[2];
+
+          // Differentiate materials and give them soft dark inner shading
+          if (matType === 'concrete') {
+            r_base = 180; g_base = 185; b_base = 195; // realistic concrete color
+          } else if (matType === 'wood') {
+            r_base = 160; g_base = 100; b_base = 65; // warm wood brown
+          } else if (matType === 'brick') {
+            r_base = 180; g_base = 80; b_base = 60; // terra cotta brick
+          } else if (matType === 'glass') {
+            r_base = 160; g_base = 220; b_base = 250; // translucent cyan glass
+          }
+        }
+
+        // 2. Perform math blending based on visualizer settings
+        if (!isWall) {
+          if (mode === 'waves') {
+            // Renders instant wave front ripples
+            // Positive peaks as electric blue, negative troughs as deep magenta/neon violet
+            const gain = 7.0;
+            const waveAmp = uVal * gain;
+            const ampMax = Math.min(1.0, Math.abs(waveAmp));
+
+            if (waveAmp > 0) {
+              // Cyan/Aqua peaks
+              r_base = Math.floor(r_base * (1 - ampMax) + 0 * ampMax);
+              g_base = Math.floor(g_base * (1 - ampMax) + 191 * ampMax);
+              b_base = Math.floor(b_base * (1 - ampMax) + 255 * ampMax);
+            } else {
+              // Magenta/Hot Violet troughs
+              r_base = Math.floor(r_base * (1 - ampMax) + 219 * ampMax);
+              g_base = Math.floor(g_base * (1 - ampMax) + 39 * ampMax);
+              b_base = Math.floor(b_base * (1 - ampMax) + 119 * ampMax);
+            }
+          } else if (mode === 'heatmap') {
+            // Thermal Map distribution only
+            const [hr, hg, hb] = getHeatColor(heatVal);
+            r_base = hr;
+            g_base = hg;
+            b_base = hb;
+          } else if (mode === 'blended') {
+            // Heatmap base backdrop + real-time waves overlaid on top
+            const [hr, hg, hb] = getHeatColor(heatVal);
+            
+            // Render waves with 50% opacity blend
+            const gain = 5.0;
+            const waveAmp = uVal * gain;
+            const ampMax = Math.min(0.65, Math.abs(waveAmp)); // Cap wave contrast
+
+            let wr = hr, wg = hg, wb = hb;
+            if (waveAmp > 0) {
+              wr = 50; wg = 210; wb = 255;
+            } else {
+              wr = 255; wg = 50; wb = 200;
+            }
+
+            r_base = Math.floor(hr * (1 - ampMax) + wr * ampMax);
+            g_base = Math.floor(hg * (1 - ampMax) + wg * ampMax);
+            b_base = Math.floor(hb * (1 - ampMax) + wb * ampMax);
+          }
+        } else {
+          // If it's a wall and in heat map, we draw a subtle glow of heat underneath the wall
+          // to represent leak attenuation without fully washing out wall texture
+          if (mode === 'heatmap' || mode === 'blended') {
+            const glowFactor = Math.min(0.35, heatVal * 1.5);
+            const [hr, hg, hb] = getHeatColor(heatVal);
+            r_base = Math.floor(r_base * (1 - glowFactor) + hr * glowFactor);
+            g_base = Math.floor(g_base * (1 - glowFactor) + hg * glowFactor);
+            b_base = Math.floor(b_base * (1 - glowFactor) + hb * glowFactor);
+          }
+
+          // In Waves mode, draw slight ripple on top of translucent glasses
+          if (obs === this.glassCode && mode === 'waves') {
+            const gain = 3.0;
+            const waveAmp = uVal * gain;
+            const ampMax = Math.min(0.25, Math.abs(waveAmp));
+            if (waveAmp > 0) {
+              r_base = Math.floor(r_base * (1 - ampMax) + 50 * ampMax);
+              b_base = Math.floor(b_base * (1 - ampMax) + 250 * ampMax);
+            }
+          }
+        }
+
+        // Draw boundary warning color overlay inside the absorbing padded margins
+        const dx = Math.min(x, w - 1 - x);
+        const dy = Math.min(y, h - 1 - y);
+        const dist = Math.min(dx, dy);
+        if (dist === 0) {
+          // Absolute grid margins: solid obsidian block
+          r_base = 5; g_base = 5; b_base = 8;
+        } else if (dist < 3) {
+          // Subtle border warning line
+          const f = (3 - dist) / 3;
+          r_base = Math.floor(r_base * (1 - f) + 40 * f);
+          g_base = Math.floor(g_base * (1 - f) + 40 * f);
+          b_base = Math.floor(b_base * (1 - f) + 55 * f);
+        }
+
+        d[pixelIdx] = r_base;
+        d[pixelIdx + 1] = g_base;
+        d[pixelIdx + 2] = b_base;
+        d[pixelIdx + 3] = opacity_base;
+      }
+    }
+
+    // Put image data back to Canvas
+    ctx.putImageData(imgData, 0, 0);
+
+    // 2.5 Draw a subtle dotted rectangle showing the physical usable boundaries of the FDTD workspace (excluding the absorbing PML boundary)
+    ctx.save();
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.22)'; // soft cyan/sky outline
+    ctx.lineWidth = 0.5;
+    ctx.setLineDash([2, 2]);
+    ctx.strokeRect(15, 15, w - 30, h - 30);
+
+    // Draw discreet micro boundary helper text
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.4)';
+    ctx.font = '3.5px monospace';
+    ctx.fillText('LIMITE ÚTIL DA SIMULAÇÃO (FDTD BOUNDARY)', 18, 12.5);
+    ctx.restore();
+
+    // 3. Draw active routers directly onto the 2D canvas
+    this.sources.forEach((src) => {
+      // Draw light antenna beacon circle around routers
+      if (src.enabled) {
+        // Draw elegant glowing selection indicator if this router is highlighted or being dragged
+        if (selectedRouterId && src.id === selectedRouterId) {
+          ctx.beginPath();
+          ctx.arc(src.x, src.y, 7 + Math.sin(this.time * 0.15) * 1.5, 0, Math.PI * 2);
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 0.5;
+          ctx.save();
+          ctx.setLineDash([2, 1]);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        ctx.beginPath();
+        ctx.arc(src.x, src.y, 4 + Math.sin(this.time * 0.12) * 1.5, 0, Math.PI * 2);
+        ctx.strokeStyle = src.color;
+        ctx.lineWidth = 0.75;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(src.x, src.y, 1.2, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 0.5;
+        ctx.stroke();
+      } else {
+        // Disabled router: dark grey icon
+        ctx.beginPath();
+        ctx.arc(src.x, src.y, 2.2, 0, Math.PI * 2);
+        ctx.fillStyle = '#4b5563';
+        ctx.fill();
+        ctx.strokeStyle = '#27272a';
+        ctx.lineWidth = 0.5;
+        ctx.stroke();
+      }
+    });
+
+    // 4. Render drawing previews in real-time
+    if (isDrawing && drawStart && drawEnd) {
+      ctx.save();
+      ctx.strokeStyle = MATERIALS[selectedMaterial].color;
+      ctx.fillStyle = MATERIALS[selectedMaterial].color + '33'; // transparent preview fill
+      ctx.lineWidth = 1;
+
+      if (selectedTool === 'wood' || selectedTool === 'glass' || selectedTool === 'brick' || selectedTool === 'concrete') {
+        const x_min = Math.min(drawStart.x, drawEnd.x);
+        const y_min = Math.min(drawStart.y, drawEnd.y);
+        const w_draw = Math.abs(drawEnd.x - drawStart.x);
+        const h_draw = Math.abs(drawEnd.y - drawStart.y);
+
+        // Render shape outline
+        ctx.strokeRect(x_min, y_min, w_draw, h_draw);
+        ctx.fillRect(x_min, y_min, w_draw, h_draw);
+      } else if (selectedTool === 'eraser') {
+        // Show circular brush preview for eraser
+        ctx.beginPath();
+        ctx.arc(drawEnd.x, drawEnd.y, 6, 0, Math.PI * 2);
+        ctx.strokeStyle = '#ef4444';
+        ctx.setLineDash([2, 2]);
+        ctx.stroke();
+      } else if (selectedTool === 'source') {
+        // Show Wi-Fi beacon placement guide
+        ctx.beginPath();
+        ctx.arc(drawEnd.x, drawEnd.y, 6, 0, Math.PI * 2);
+        ctx.strokeStyle = '#a855f7';
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+}

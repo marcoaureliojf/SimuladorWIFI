@@ -1,0 +1,1757 @@
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { 
+  Wifi, 
+  Play, 
+  Pause, 
+  RotateCcw, 
+  Layers, 
+  Sliders, 
+  ListRestart, 
+  Maximize, 
+  Minimize2, 
+  Compass, 
+  Plus, 
+  Minus, 
+  Brush, 
+  Eraser, 
+  Trash2, 
+  Upload, 
+  HelpCircle, 
+  RefreshCw, 
+  ChevronRight, 
+  Info, 
+  Cpu, 
+  Move,
+  Trophy,
+  X
+} from 'lucide-react';
+
+import { 
+  MaterialType, 
+  MATERIALS, 
+  RouterSource, 
+  ToolType, 
+  VisualizationMode, 
+  FloatingPanelState, 
+  SimulationStats 
+} from './types';
+import { SimulationEngine } from './simulationEngine';
+import FloatingPanel from './components/FloatingPanel';
+
+// Default initial panels configuration
+const INITIAL_PANELS = [
+  { id: 'controls', title: 'Física & Visualização', x: 20, y: 80, width: 280, minimized: false, zIndex: 10 },
+  { id: 'routers', title: 'Roteadores Wi-Fi', x: 20, y: 310, width: 280, minimized: false, zIndex: 10 },
+  { id: 'drawing', title: 'Editor de Obstáculos', x: 20, y: 490, width: 280, minimized: false, zIndex: 10 },
+  { id: 'stats', title: 'Dashboard de Cobertura', x: 1100, y: 80, width: 280, minimized: false, zIndex: 10 },
+  { id: 'floorplan', title: 'Carregar Planta Baixa', x: 1100, y: 330, width: 280, minimized: false, zIndex: 10 },
+];
+
+export default function App() {
+  // Screen views: 'wizard' (setup layout) or 'simulation' (the interactive workspace)
+  const [viewState, setViewState] = useState<'wizard' | 'simulation'>('wizard');
+
+  // Selected preset/template in Wizard
+  const [selectedPreset, setSelectedPreset] = useState<'apartment' | 'house' | 'office' | 'empty'>('apartment');
+  const [gridScale, setGridScale] = useState<number>(15); // Width in meters (e.g. 15m)
+  const [initialRouterPower, setInitialRouterPower] = useState<number>(1.2);
+  const [initialRouterFreq, setInitialRouterFreq] = useState<number>(5.0); // 5.0 GHz scale multiplier
+  const [loadingFile, setLoadingFile] = useState<boolean>(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+
+  // Active Simulation states
+  const [isRunning, setIsRunning] = useState<boolean>(true);
+  const [simulationSpeed, setSimulationSpeed] = useState<number>(2); // 1x, 2x, 3x (physics steps per frame)
+  const [visualMode, setVisualMode] = useState<VisualizationMode>('blended');
+  const [selectedTool, setSelectedTool] = useState<ToolType>('move');
+  const [selectedMaterial, setSelectedMaterial] = useState<MaterialType>('concrete');
+  const [drawMode, setDrawMode] = useState<'line' | 'rect'>('line');
+  const [brushThickness, setBrushThickness] = useState<number>(2);
+
+  // Interactive router management
+  const [routers, setRouters] = useState<RouterSource[]>([]);
+  const [selectedRouterId, setSelectedRouterId] = useState<string | null>(null);
+
+  // UI Panels states
+  const [panels, setPanels] = useState<FloatingPanelState[]>(INITIAL_PANELS);
+  const [highestZ, setHighestZ] = useState<number>(20);
+
+  // Pan and Zoom (Google Maps experience)
+  const [zoom, setZoom] = useState<number>(1.0);
+  const [panX, setPanX] = useState<number>(0);
+  const [panY, setPanY] = useState<number>(0);
+  const [isPanning, setIsPanning] = useState<boolean>(false);
+  const panStartRef = useRef({ x: 0, y: 0 });
+  const panOffsetRef = useRef({ x: 0, y: 0 });
+
+  // Physics engine reference
+  const engineRef = useRef<SimulationEngine | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const animationFrameRef = useRef<number | null>(null);
+
+  // Dragging states inside canvas for wall placement
+  const [isDrawing, setIsDrawing] = useState<boolean>(false);
+  const [drawStart, setDrawStart] = useState<{ x: number; y: number } | null>(null);
+  const [drawEnd, setDrawEnd] = useState<{ x: number; y: number } | null>(null);
+
+  // Router dragging and select states
+  const [isDraggingRouter, setIsDraggingRouter] = useState<boolean>(false);
+  const [draggingRouterId, setDraggingRouterId] = useState<string | null>(null);
+
+  // Counter to force dynamic floating panels remount/alignment reset
+  const [resetCounter, setResetCounter] = useState<number>(0);
+
+  // Hover signal inspector state
+  const [hoverInfo, setHoverInfo] = useState<{ x: number; y: number; db: number; material: string } | null>(null);
+
+  // Statistics state
+  const [stats, setStats] = useState<SimulationStats>({
+    coveragePercent: 100,
+    deadZonePercent: 0,
+    avgSignalDb: -40,
+    maxSignalDb: -30,
+    totalObstaclesPercent: 8
+  });
+
+  // Color generator for multiple routers
+  const routerColors = [
+    '#a855f7', // Purple/Violet
+    '#06b6d4', // Cyan
+    '#f43f5e', // Rose/Red-pink
+    '#eab308', // Yellow
+    '#3b82f6', // Indigo
+  ];
+
+  // Initialize Simulator Engine once
+  if (!engineRef.current) {
+    engineRef.current = new SimulationEngine(200, 130);
+  }
+
+  // Effect to clean up physics loops
+  useEffect(() => {
+    return () => {
+      if (animationFrameRef.current) {
+        cancelAnimationFrame(animationFrameRef.current);
+      }
+    };
+  }, []);
+
+  // Set up panels positions appropriately relative to screen size on entry
+  useEffect(() => {
+    if (viewState === 'simulation') {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      
+      setPanels([
+        { id: 'controls', title: 'Física & Visualização', x: 24, y: 80, width: 290, minimized: false, zIndex: 10 },
+        { id: 'routers', title: 'Roteadores Wi-Fi', x: 24, y: 315, width: 290, minimized: false, zIndex: 10 },
+        { id: 'drawing', title: 'Editor de Obstáculos', x: 24, y: 535, width: 290, minimized: false, zIndex: 10 },
+        { id: 'stats', title: 'Dashboard de Cobertura', x: w - 314, y: 80, width: 290, minimized: false, zIndex: 11 },
+        { id: 'floorplan', title: 'Carregar Planta Baixa', x: w - 314, y: 330, width: 290, minimized: false, zIndex: 11 },
+      ]);
+      
+      // Auto-trigger canvas redraw
+      triggerCanvasRender();
+    }
+  }, [viewState, resetCounter]);
+
+  // Launch the simulation from setup
+  const handleLaunchSimulation = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+
+    // Load selected procedurals (apartamento, house, etc)
+    engine.loadProceduralPreset(selectedPreset);
+
+    // Form first router beacon source directly in the center
+    const primaryRouter: RouterSource = {
+      id: 'wifi_0',
+      x: 100,
+      y: 65,
+      name: 'Roteador Principal (Sala)',
+      power: initialRouterPower,
+      frequency: initialRouterFreq,
+      enabled: true,
+      color: routerColors[0],
+      phaseOffset: 0
+    };
+
+    engine.sources = [primaryRouter];
+    setRouters([primaryRouter]);
+    setSelectedRouterId(primaryRouter.id);
+
+    // Apply defaults
+    engine.dbThreshold = -65;
+    setIsRunning(true);
+    setViewState('simulation');
+
+    // Canvas panning centered
+    setZoom(1.0);
+    setPanX(0);
+    setPanY(0);
+
+    // Start rendering frame rates
+    startSimulationLoop();
+  };
+
+  // Start physics tick and render loop
+  const startSimulationLoop = () => {
+    if (animationFrameRef.current) {
+      cancelAnimationFrame(animationFrameRef.current);
+    }
+
+    const loop = () => {
+      const engine = engineRef.current;
+      if (engine && canvasRef.current) {
+        const ctx = canvasRef.current.getContext('2d');
+        if (ctx) {
+          // If simulator is active, run multiple steps
+          if (isRunning) {
+            for (let s = 0; s < simulationSpeed; s++) {
+              engine.stepPhysics();
+            }
+          }
+
+          // Trigger graphic render
+          engine.renderToCanvas(
+            ctx,
+            visualMode,
+            selectedTool,
+            isDrawing,
+            drawStart,
+            drawEnd,
+            selectedMaterial,
+            selectedRouterId
+          );
+
+          // Periodically update statistics (approx every 30 frames for performance optimization)
+          if (engine.time % 30 === 0) {
+            setStats(engine.getSimulationStats());
+          }
+        }
+      }
+      animationFrameRef.current = requestAnimationFrame(loop);
+    };
+
+    animationFrameRef.current = requestAnimationFrame(loop);
+  };
+
+  // Force a single canvas refresh if physically paused
+  const triggerCanvasRender = () => {
+    const engine = engineRef.current;
+    if (engine && canvasRef.current) {
+      const ctx = canvasRef.current.getContext('2d');
+      if (ctx) {
+        engine.renderToCanvas(
+          ctx,
+          visualMode,
+          selectedTool,
+          isDrawing,
+          drawStart,
+          drawEnd,
+          selectedMaterial,
+          selectedRouterId
+        );
+      }
+    }
+  };
+
+  // Turn active physics loop on/off
+  useEffect(() => {
+    if (viewState === 'simulation') {
+      startSimulationLoop();
+    }
+  }, [isRunning, simulationSpeed, visualMode, selectedTool, isDrawing, drawStart, drawEnd, selectedMaterial, selectedRouterId, isDraggingRouter]);
+
+  // Floating window controls
+  const handleMinimizeToggle = (id: string) => {
+    setPanels(panels.map(p => p.id === id ? { ...p, minimized: !p.minimized } : p));
+  };
+
+  const handlePanelFocus = (id: string) => {
+    const nextZ = highestZ + 1;
+    setHighestZ(nextZ);
+    setPanels(panels.map(p => p.id === id ? { ...p, zIndex: nextZ } : p));
+  };
+
+  // Map Navigation: Drag to Pan (like Google Maps)
+  const handleMouseDownViewport = (e: React.MouseEvent<HTMLDivElement>) => {
+    // Only pan utilizing move tool or holding Middle Mouse Button
+    if (selectedTool === 'move' || e.button === 1) {
+      setIsPanning(true);
+      panStartRef.current = { x: e.clientX, y: e.clientY };
+      panOffsetRef.current = { x: panX, y: panY };
+      e.preventDefault();
+    }
+  };
+
+  const handleMouseMoveViewport = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!isPanning) return;
+    const dx = e.clientX - panStartRef.current.x;
+    const dy = e.clientY - panStartRef.current.y;
+    setPanX(panOffsetRef.current.x + dx);
+    setPanY(panOffsetRef.current.y + dy);
+  };
+
+  const handleMouseUpViewport = () => {
+    setIsPanning(false);
+  };
+
+  // Touch-based view panning for mobile devices
+  const handleTouchStartViewport = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (selectedTool === 'move' && e.touches.length === 1) {
+      setIsPanning(true);
+      const touch = e.touches[0];
+      panStartRef.current = { x: touch.clientX, y: touch.clientY };
+      panOffsetRef.current = { x: panX, y: panY };
+    }
+  };
+
+  const handleTouchMoveViewport = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!isPanning || e.touches.length !== 1) return;
+    const touch = e.touches[0];
+    const dx = touch.clientX - panStartRef.current.x;
+    const dy = touch.clientY - panStartRef.current.y;
+    setPanX(panOffsetRef.current.x + dx);
+    setPanY(panOffsetRef.current.y + dy);
+  };
+
+  const handleTouchEndViewport = () => {
+    setIsPanning(false);
+  };
+
+  // Pinched zoom zoom zooming
+  const handleWheelViewport = (e: React.WheelEvent) => {
+    const factor = 1.15;
+    let nextZoom = e.deltaY < 0 ? zoom * factor : zoom / factor;
+    nextZoom = Math.max(0.6, Math.min(5.0, nextZoom));
+    setZoom(nextZoom);
+  };
+
+  const handleZoomIn = () => {
+    setZoom(prev => Math.min(5.0, prev * 1.25));
+  };
+
+  const handleZoomOut = () => {
+    setZoom(prev => Math.max(0.6, prev / 1.25));
+  };
+
+  const handleZoomReset = () => {
+    setZoom(1.0);
+    setPanX(0);
+    setPanY(0);
+  };
+
+  // Image color matching setup for Uploading floor plans
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setLoadingFile(true);
+    setUploadError(null);
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const img = new Image();
+      img.onload = () => {
+        // Create an offscreen canvas to scale and sample pixel colors
+        const offscreenCanvas = document.createElement('canvas');
+        offscreenCanvas.width = 200;
+        offscreenCanvas.height = 130;
+        const oCtx = offscreenCanvas.getContext('2d');
+        if (!oCtx) {
+          setUploadError("Houve um problema ao processar o contexto de imagem.");
+          setLoadingFile(false);
+          return;
+        }
+
+        // Draw image directly onto offscreen buffer
+        oCtx.drawImage(img, 0, 0, 200, 130);
+        const imgData = oCtx.getImageData(0, 0, 200, 130);
+
+        // Feed layout color matrices onto simulator
+        engineRef.current?.loadFromFloorPlanData(imgData);
+
+        setLoadingFile(false);
+        // Switch preset description if loaded
+        setSelectedPreset('empty'); // uses uploaded floor plan
+
+        // If in simulation, update view immediately
+        if (viewState === 'simulation') {
+          triggerCanvasRender();
+          setStats(engineRef.current?.getSimulationStats() || stats);
+        }
+      };
+      img.onerror = () => {
+        setUploadError("Não foi possível carregar a imagem selecionada.");
+        setLoadingFile(false);
+      };
+      img.src = event.target?.result as string;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  // Convert click or touch coords to simulation grid coordinate cells
+  const getGridCoordsFromEvent = (
+    e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>
+  ): { x: number; y: number } | null => {
+    if (!canvasRef.current) return null;
+    const canvas = canvasRef.current;
+    const rect = canvas.getBoundingClientRect();
+
+    // Work out coordinate based on event type
+    let clientX = 0;
+    let clientY = 0;
+
+    if ('touches' in e) {
+      if (e.touches && e.touches.length > 0) {
+        clientX = e.touches[0].clientX;
+        clientY = e.touches[0].clientY;
+      } else if ('changedTouches' in e && e.changedTouches && e.changedTouches.length > 0) {
+        clientX = e.changedTouches[0].clientX;
+        clientY = e.changedTouches[0].clientY;
+      } else {
+        return null;
+      }
+    } else {
+      clientX = e.clientX;
+      clientY = e.clientY;
+    }
+
+    const mouseOffsetX = clientX - rect.left;
+    const mouseOffsetY = clientY - rect.top;
+
+    // Calculate scaling ratios between actual drawn coordinate boundary (800x520) and viewport bounding relative size
+    const boundsScaleX = 800 / rect.width;
+    const boundsScaleY = 520 / rect.height;
+
+    const renderX = mouseOffsetX * boundsScaleX;
+    const renderY = mouseOffsetY * boundsScaleY;
+
+    // Scale to match physical simulation grid coordinate bounds: 200 x 130
+    const gridX = Math.floor(renderX / 4);
+    const gridY = Math.floor(renderY / 4);
+
+    return {
+      x: Math.max(0, Math.min(199, gridX)),
+      y: Math.max(0, Math.min(129, gridY))
+    };
+  };
+
+  // Find a router closest to click coords on the canvas
+  const findRouterNear = (x: number, y: number): RouterSource | null => {
+    if (routers.length === 0) return null;
+    let closest: RouterSource | null = null;
+    let closestDist = 8; // click selection radius in grid units
+    for (const r of routers) {
+      const d = Math.hypot(r.x - x, r.y - y);
+      if (d < closestDist) {
+        closest = r;
+        closestDist = d;
+      }
+    }
+    return closest;
+  };
+
+  // Drag a router to new coordinates
+  const handleMoveRouterTo = (routerId: string, x: number, y: number) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+
+    // Bound coordinates inside playable area
+    const px = Math.max(2, Math.min(197, x));
+    const py = Math.max(2, Math.min(127, y));
+
+    const updated = routers.map(r => {
+      if (r.id === routerId) {
+        const fresh = { ...r, x: px, y: py };
+        engine.sources = engine.sources.map(src => src.id === routerId ? fresh : src);
+        return fresh;
+      }
+      return r;
+    });
+
+    setRouters(updated);
+    triggerCanvasRender();
+  };
+
+  // Shared drawing finalizer
+  const commitDrawingAt = (start: { x: number; y: number }, end: { x: number; y: number }) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+
+    if (selectedTool === 'eraser') {
+      engine.eraseCircle(end.x, end.y, 6);
+    } else if (selectedTool === 'source') {
+      // Add a fresh router beacon at selection
+      const newRouterId = `wifi_${Date.now()}`;
+      const colorIndex = routers.length % routerColors.length;
+      const freshRouter: RouterSource = {
+        id: newRouterId,
+        x: end.x,
+        y: end.y,
+        name: `Roteador Booster #${routers.length + 1}`,
+        power: initialRouterPower,
+        frequency: initialRouterFreq,
+        enabled: true,
+        color: routerColors[colorIndex],
+        phaseOffset: 0
+      };
+
+      engine.sources.push(freshRouter);
+      const newRouterList = [...routers, freshRouter];
+      setRouters(newRouterList);
+      setSelectedRouterId(newRouterId);
+    } else {
+      // Wood, glass, brick, concrete
+      if (drawMode === 'rect') {
+        engine.drawObstacleRect(start.x, start.y, end.x, end.y, selectedMaterial);
+      } else {
+        engine.drawObstacleLine(start.x, start.y, end.x, end.y, selectedMaterial, brushThickness);
+      }
+    }
+  };
+
+  // Mouse Canvas Interaction Handlers
+  const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const coords = getGridCoordsFromEvent(e);
+    if (!coords) return;
+
+    if (selectedTool === 'move') {
+      const clickedRouter = findRouterNear(coords.x, coords.y);
+      if (clickedRouter) {
+        setSelectedRouterId(clickedRouter.id);
+        setDraggingRouterId(clickedRouter.id);
+        setIsDraggingRouter(true);
+        e.stopPropagation();
+      }
+      return;
+    }
+
+    setIsDrawing(true);
+    setDrawStart(coords);
+    setDrawEnd(coords);
+  };
+
+  const handleCanvasMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const coords = getGridCoordsFromEvent(e);
+    if (!coords) {
+      setHoverInfo(null);
+      return;
+    }
+
+    // Capture real-time physical signal values, scale coordinates, and retrieve material information
+    const engine = engineRef.current;
+    if (engine) {
+      const idx = coords.y * engine.width + coords.x;
+      if (idx >= 0 && idx < engine.width * engine.height) {
+        const rawIntensity = engine.heatmap[idx];
+        const dbVal = Math.round(engine.valueToDb(rawIntensity));
+        const obsCode = engine.obstacle[idx];
+        const mat = engine.getMaterialFromCode(obsCode);
+        const matNames: Record<string, string> = {
+          air: 'Ar',
+          wood: 'Madeira',
+          glass: 'Vidro',
+          brick: 'Tijolo',
+          concrete: 'Concreto'
+        };
+        setHoverInfo({
+          x: coords.x,
+          y: coords.y,
+          db: dbVal,
+          material: matNames[mat] || mat
+        });
+      } else {
+        setHoverInfo(null);
+      }
+    }
+
+    if (isDraggingRouter && draggingRouterId) {
+      handleMoveRouterTo(draggingRouterId, coords.x, coords.y);
+      return;
+    }
+
+    if (!isDrawing || !drawStart) return;
+    setDrawEnd(coords);
+  };
+
+  const handleCanvasMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (isDraggingRouter) {
+      setIsDraggingRouter(false);
+      setDraggingRouterId(null);
+      return;
+    }
+
+    if (!isDrawing || !drawStart || !drawEnd) return;
+    setIsDrawing(false);
+
+    const engine = engineRef.current;
+    if (!engine) return;
+
+    commitDrawingAt(drawStart, drawEnd);
+
+    setDrawStart(null);
+    setDrawEnd(null);
+    triggerCanvasRender();
+    setStats(engine.getSimulationStats());
+  };
+
+  // Touch Canvas Interaction Handlers (for responsive mobile/tablet drag support)
+  const handleCanvasTouchStart = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    const coords = getGridCoordsFromEvent(e);
+    if (!coords) return;
+
+    if (selectedTool === 'move') {
+      const clickedRouter = findRouterNear(coords.x, coords.y);
+      if (clickedRouter) {
+        setSelectedRouterId(clickedRouter.id);
+        setDraggingRouterId(clickedRouter.id);
+        setIsDraggingRouter(true);
+        e.stopPropagation();
+      }
+      return;
+    }
+
+    setIsDrawing(true);
+    setDrawStart(coords);
+    setDrawEnd(coords);
+  };
+
+  const handleCanvasTouchMove = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    const coords = getGridCoordsFromEvent(e);
+    if (!coords) return;
+
+    if (isDraggingRouter && draggingRouterId) {
+      handleMoveRouterTo(draggingRouterId, coords.x, coords.y);
+      return;
+    }
+
+    if (!isDrawing || !drawStart) return;
+    setDrawEnd(coords);
+  };
+
+  const handleCanvasTouchEnd = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    if (isDraggingRouter) {
+      setIsDraggingRouter(false);
+      setDraggingRouterId(null);
+      return;
+    }
+
+    if (!isDrawing || !drawStart || !drawEnd) return;
+    setIsDrawing(false);
+
+    const engine = engineRef.current;
+    if (!engine) return;
+
+    commitDrawingAt(drawStart, drawEnd);
+
+    setDrawStart(null);
+    setDrawEnd(null);
+    triggerCanvasRender();
+    setStats(engine.getSimulationStats());
+  };
+
+  // Router attributes modify utilities
+  const handleUpdateRouter = (routerId: string, updates: Partial<RouterSource>) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+
+    const updated = routers.map(r => {
+      if (r.id === routerId) {
+        const fresh = { ...r, ...updates };
+        // Sync attributes directly into active sources
+        engine.sources = engine.sources.map(src => src.id === routerId ? fresh : src);
+        return fresh;
+      }
+      return r;
+    });
+
+    setRouters(updated);
+    triggerCanvasRender();
+  };
+
+  const handleDeleteRouter = (routerId: string) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+
+    engine.sources = engine.sources.filter(src => src.id !== routerId);
+    const updated = routers.filter(r => r.id !== routerId);
+    setRouters(updated);
+
+    if (selectedRouterId === routerId) {
+      setSelectedRouterId(updated[0]?.id || null);
+    }
+
+    triggerCanvasRender();
+  };
+
+  const handleAddRouterHot = () => {
+    setSelectedTool('source');
+  };
+
+  // Clear elements actions
+  const handleDrainField = () => {
+    engineRef.current?.resetWaveField();
+    triggerCanvasRender();
+  };
+
+  const handleClearWallsAll = () => {
+    engineRef.current?.resetSimulationState();
+    setSelectedPreset('empty');
+    setRouters([]);
+    setSelectedRouterId(null);
+    triggerCanvasRender();
+    setStats({
+      coveragePercent: 100,
+      deadZonePercent: 0,
+      avgSignalDb: -40,
+      maxSignalDb: -30,
+      totalObstaclesPercent: 0
+    });
+  };
+
+  // Switch scale text
+  const getScaleInMeters = (cellX: number) => {
+    // scale factor
+    const lengthMeter = gridScale; // width of simulation represents this length
+    const mPerCell = lengthMeter / 200;
+    return (cellX * mPerCell).toFixed(1) + 'm';
+  };
+
+  return (
+    <div id="app-root" className="min-h-screen bg-[#020617] text-slate-100 font-sans relative overflow-hidden flex flex-col antialiased">
+      
+      {/* BACKGROUND SCIENTIFIC GRID DESIGN */}
+      <div className="absolute inset-0 bg-[radial-gradient(ellipse_80%_80%_at_50%_-20%,rgba(59,130,246,0.1),rgba(255,255,255,0))] pointer-events-none z-0" />
+      <div className="absolute inset-0 bg-[linear-gradient(to_right,rgba(255,255,255,0.015)_1px,transparent_1px),linear-gradient(to_bottom,rgba(255,255,255,0.015)_1px,transparent_1px)] bg-[size:32px_32px] pointer-events-none z-0" />
+
+      {/* 1. INITIAL SETUP WIZARD VIEW */}
+      {viewState === 'wizard' && (
+        <div className="flex-1 flex flex-col justify-center items-center px-4 py-8 z-10 relative max-w-5xl mx-auto w-full">
+          
+          {/* Logo & Headline */}
+          <div className="text-center mb-8">
+            <div className="inline-flex items-center gap-2 px-3 py-1 bg-blue-950/40 border border-blue-800/50 rounded-full text-blue-400 text-xs font-semibold mb-3 tracking-wide">
+              <Cpu size={12} className="animate-spin-slow" />
+              SOLVER FÍSICO DE EQUAÇÃO DE ONDAS 2D
+            </div>
+            <h1 className="text-4xl md:text-5xl font-extrabold font-display tracking-tight text-white flex items-center justify-center gap-3">
+              <Wifi size={38} className="text-blue-500 animate-pulse" />
+              Simulador de Sinal Wi-Fi
+            </h1>
+            <p className="text-zinc-400 text-sm md:text-base mt-2 max-w-xl mx-auto font-light leading-relaxed">
+              Descubra zonas de sombra, teste roteadores e entenda a física da refração e atenuação eletromagnética na sua casa usando modelagem avançada FDTD.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 w-full">
+            
+            {/* Left: Preset Selector */}
+            <div className="lg:col-span-7 bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-6 flex flex-col shadow-xl">
+              <h2 className="text-lg font-bold font-display text-white mb-4 flex items-center gap-2">
+                <Layers size={18} className="text-blue-400" />
+                Passo 1: Selecione a Planta de Partida
+              </h2>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-6">
+                
+                {/* Preset Option A: Apartment */}
+                <button
+                  id="preset-apartment"
+                  onClick={() => setSelectedPreset('apartment')}
+                  className={`p-4 rounded-xl border text-left flex flex-col justify-between transition h-32 relative overflow-hidden ${
+                    selectedPreset === 'apartment' 
+                    ? 'border-blue-600 bg-blue-950/20 text-white' 
+                    : 'border-slate-850 hover:border-slate-700 bg-slate-950/30 text-slate-400'
+                  }`}
+                >
+                  <div>
+                    <span className="font-bold text-sm block text-white">Apartamento Compacto</span>
+                    <span className="text-xs text-slate-500 mt-1 block">1 Suite, divisórias de tijolo, portas de madeira e janelas duplas.</span>
+                  </div>
+                  <div className="flex gap-2">
+                    <span className="text-[10px] bg-red-950/60 text-red-400 px-1.5 py-0.5 rounded border border-red-950">Madeira</span>
+                    <span className="text-[10px] bg-blue-950/60 text-blue-400 px-1.5 py-0.5 rounded border border-blue-950">Tijolo</span>
+                    <span className="text-[10px] bg-green-950/60 text-green-400 px-1.5 py-0.5 rounded border border-green-950">Vidro</span>
+                  </div>
+                </button>
+
+                {/* Preset Option B: House */}
+                <button
+                  id="preset-house"
+                  onClick={() => setSelectedPreset('house')}
+                  className={`p-4 rounded-xl border text-left flex flex-col justify-between transition h-32 ${
+                    selectedPreset === 'house' 
+                    ? 'border-blue-600 bg-blue-950/20 text-white' 
+                    : 'border-slate-850 hover:border-slate-700 bg-slate-950/30 text-slate-400'
+                  }`}
+                >
+                  <div>
+                    <span className="font-bold text-sm block text-white">Casa Residencial</span>
+                    <span className="text-xs text-slate-500 mt-1 block">3 Quartos, corredor longo, quintal amplo e garagem reforçada.</span>
+                  </div>
+                  <div className="flex gap-2">
+                    <span className="text-[10px] bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded border border-slate-700">Concreto</span>
+                    <span className="text-[10px] bg-blue-950/60 text-blue-400 px-1.5 py-0.5 rounded border border-blue-950">Tijolo</span>
+                  </div>
+                </button>
+
+                {/* Preset Option C: Corporate Office */}
+                <button
+                  id="preset-office"
+                  onClick={() => setSelectedPreset('office')}
+                  className={`p-4 rounded-xl border text-left flex flex-col justify-between transition h-32 ${
+                    selectedPreset === 'office' 
+                    ? 'border-blue-600 bg-blue-950/20 text-white' 
+                    : 'border-slate-850 hover:border-slate-700 bg-slate-950/30 text-slate-400'
+                  }`}
+                >
+                  <div>
+                    <span className="font-bold text-sm block text-white">Escritório com Divisórias</span>
+                    <span className="text-xs text-slate-500 mt-1 block">Cabines de vidro acústico e bloco de servidor central de concreto.</span>
+                  </div>
+                  <div className="flex gap-2">
+                    <span className="text-[10px] bg-green-950/60 text-green-400 px-1.5 py-0.5 rounded border border-green-950">Vidro</span>
+                    <span className="text-[10px] bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded border border-slate-700">Concreto</span>
+                  </div>
+                </button>
+
+                {/* Preset Option D: Empty Custom */}
+                <button
+                  id="preset-empty"
+                  onClick={() => setSelectedPreset('empty')}
+                  className={`p-4 rounded-xl border text-left flex flex-col justify-between transition h-32 ${
+                    selectedPreset === 'empty' 
+                    ? 'border-blue-600 bg-blue-950/20 text-white' 
+                    : 'border-slate-850 hover:border-slate-700 bg-slate-950/30 text-slate-400'
+                  }`}
+                >
+                  <div>
+                    <span className="font-bold text-sm block text-white">Espaço Aberto Livre</span>
+                    <span className="text-xs text-slate-500 mt-1 block">Ambiente limpo de obstáculos. Ideal para desenhar suas paredes de origem.</span>
+                  </div>
+                  <span className="text-[10px] bg-blue-950/40 text-blue-400 px-2 py-0.5 rounded self-start border border-blue-800/40 font-mono">200 x 130 Nodes</span>
+                </button>
+              </div>
+
+              {/* Upload Floor Plan Option */}
+              <div className="mt-auto border-t border-slate-800/80 pt-5">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs font-semibold text-slate-300">Ou use sua própria imagem de planta baixa:</span>
+                  <HelpCircle size={14} className="text-slate-500 hover:text-slate-300 cursor-pointer" title="Seu arquivo é lido e pixels coloridos são convertidos em Wood, Glass, Brick, e Concrete." />
+                </div>
+                
+                <label className="flex flex-col items-center justify-center border border-dashed border-slate-700 hover:border-blue-600 bg-slate-950/50 hover:bg-slate-950/80 rounded-xl p-4 cursor-pointer transition relative group">
+                  <input 
+                    type="file" 
+                    accept="image/*" 
+                    onChange={handleFileUpload} 
+                    className="hidden" 
+                  />
+                  {loadingFile ? (
+                    <div className="flex items-center gap-2 font-medium text-xs text-blue-400">
+                      <RefreshCw size={14} className="animate-spin" />
+                      Analisando planta baixa...
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-3">
+                      <Upload size={16} className="text-slate-400 group-hover:text-blue-400 transition" />
+                      <div className="text-left">
+                        <span className="text-xs font-semibold block text-slate-300 group-hover:text-white transition">Escolher imagem de planta</span>
+                        <span className="text-[10px] text-slate-500 block">Conversão automática de cor-para-material</span>
+                      </div>
+                    </div>
+                  )}
+                </label>
+                
+                {/* Guide colors in wizard */}
+                <div className="grid grid-cols-4 gap-2 mt-4 bg-slate-950/60 p-2.5 rounded-lg border border-slate-900/60 text-[10px]">
+                  <div className="flex items-center gap-1.5"><span className="w-2 h-2 rounded bg-red-500 shrink-0 inline-block"></span><span className="text-slate-400">Vermelho: Madeira</span></div>
+                  <div className="flex items-center gap-1.5"><span className="w-2 h-2 rounded bg-green-500 shrink-0 inline-block"></span><span className="text-slate-400">Verde: Vidro</span></div>
+                  <div className="flex items-center gap-1.5"><span className="w-2 h-2 rounded bg-blue-500 shrink-0 inline-block"></span><span className="text-slate-400">Azul: Tijolo</span></div>
+                  <div className="flex items-center gap-1.5"><span className="w-2 h-2 border border-slate-600 rounded bg-white shrink-0 inline-block"></span><span className="text-slate-400">Branco: Concreto</span></div>
+                </div>
+
+                {uploadError && (
+                  <p className="text-red-400 text-xs mt-2 flex items-center gap-1">
+                    <Info size={12} /> {uploadError}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Right: Parameters & Physical scale config */}
+            <div className="lg:col-span-5 bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-6 flex flex-col justify-between shadow-xl">
+              <div>
+                <h2 className="text-lg font-bold font-display text-white mb-4 flex items-center gap-2">
+                  <Sliders size={18} className="text-blue-400" />
+                  Passo 2: Configure a Escala & Wi-Fi
+                </h2>
+
+                {/* Scale factor */}
+                <div className="mb-5">
+                  <div className="flex justify-between items-center text-xs font-semibold mb-2">
+                    <span className="text-slate-300">Largura Física da Região:</span>
+                    <span className="text-blue-400 font-mono">{gridScale}m (Escala: {(gridScale/200*100).toFixed(0)}cm / célula)</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="6"
+                    max="40"
+                    step="2"
+                    value={gridScale}
+                    onChange={(e) => setGridScale(Number(e.target.value))}
+                    className="w-full h-1 bg-slate-850 rounded-lg appearance-none cursor-pointer accent-blue-500"
+                  />
+                  <span className="text-[10px] text-slate-500 leading-3 block mt-1">Escalas maiores correspondem a residências maiores. Permite calcular a perda física com precisão de metros em relação à atenuação de dB.</span>
+                </div>
+
+                {/* Antenna frequency */}
+                <div className="mb-5">
+                  <div className="flex justify-between items-center text-xs font-semibold mb-2">
+                    <span className="text-slate-300">Frequência da Antena Principal:</span>
+                    <span className="text-blue-400 font-mono">
+                      {initialRouterFreq === 2.4 ? '2.4 GHz (Atenuação baixa)' : initialRouterFreq === 5.0 ? '5.0 GHz (Atenuação padrão)' : '6.0 GHz (Veloz/Bloqueio alto)'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      onClick={() => setInitialRouterFreq(2.4)}
+                      className={`py-1.5 px-2 rounded-lg border text-xs font-semibold font-mono transition ${
+                        initialRouterFreq === 2.4 ? 'border-blue-500 bg-blue-950/20 text-white' : 'border-slate-800 bg-slate-950/20 hover:border-slate-700 text-slate-400'
+                      }`}
+                    >
+                      2.4 GHz
+                    </button>
+                    <button
+                      onClick={() => setInitialRouterFreq(5.0)}
+                      className={`py-1.5 px-2 rounded-lg border text-xs font-semibold font-mono transition ${
+                        initialRouterFreq === 5.0 ? 'border-blue-500 bg-blue-950/20 text-white' : 'border-slate-800 bg-slate-950/20 hover:border-slate-700 text-slate-400'
+                      }`}
+                    >
+                      5.0 GHz
+                    </button>
+                    <button
+                      onClick={() => setInitialRouterFreq(6.0)}
+                      className={`py-1.5 px-2 rounded-lg border text-xs font-semibold font-mono transition ${
+                        initialRouterFreq === 6.0 ? 'border-blue-500 bg-blue-950/20 text-white' : 'border-slate-800 bg-slate-950/20 hover:border-slate-700 text-slate-400'
+                      }`}
+                    >
+                      6.0 GHz
+                    </button>
+                  </div>
+                  <span className="text-[10px] text-slate-500 leading-3 block mt-1.5">No simulador físico, frequências mais altas possuem comprimentos de onda mais curtos, refratando menos e sendo blindadas facilmente por tijolos.</span>
+                </div>
+
+                {/* Router Power */}
+                <div className="mb-4">
+                  <div className="flex justify-between items-center text-xs font-semibold mb-2">
+                    <span className="text-slate-300">Potência de Saída do Roteador:</span>
+                    <span className="text-blue-400 font-mono">{(initialRouterPower * 100).toFixed(0)}% ({Math.round(10 * Math.log10(initialRouterPower) * 10) / 10} dBi)</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.4"
+                    max="2.5"
+                    step="0.1"
+                    value={initialRouterPower}
+                    onChange={(e) => setInitialRouterPower(Number(e.target.value))}
+                    className="w-full h-1 bg-slate-850 rounded-lg appearance-none cursor-pointer accent-blue-500"
+                  />
+                </div>
+              </div>
+
+              {/* ACTION: Launch Simulator Button */}
+              <button
+                id="launch-simulator-btn"
+                onClick={handleLaunchSimulation}
+                className="w-full mt-6 py-3.5 px-4 bg-blue-600 hover:bg-blue-500 text-white font-extrabold uppercase tracking-wide text-xs rounded-xl transition-all shadow-lg hover:shadow-blue-500/10 hover:shadow-xl flex items-center justify-center gap-2 group cursor-pointer"
+              >
+                Criar Minha Primeira Simulação
+                <ChevronRight size={15} className="group-hover:translate-x-1 transition" />
+              </button>
+            </div>
+          </div>
+
+          {/* Theoretical Note Card footer */}
+          <div className="mt-10 bg-slate-950/40 p-4 rounded-xl border border-slate-900/60 text-xs text-slate-500 flex gap-3 max-w-2xl text-center self-center items-center">
+            <Info size={18} className="text-blue-500 flex-shrink-0 animate-bounce" />
+            <span>
+              <strong>Física Wave-Equation 2D FDTD:</strong> O simulador resolve numericamente a equação de onda escalar em diferenças finitas no domínio do tempo. Ele simula frentes de ondas transmitindo em 60hz, difrações em frestas de portas, reflexões de vidro polido e absorções térmicas por paredes carregadas.
+            </span>
+          </div>
+
+        </div>
+      )}
+
+      {/* 2. CORE WORKSPACE VIEW (Active simulation) */}
+      {viewState === 'simulation' && (
+        <div className="flex-1 flex flex-col relative overflow-hidden z-10 w-full h-[100vh]">
+          
+          {/* Top Navbar Workspace Toolbar */}
+          <header className="h-12 bg-slate-900 border-b border-slate-700 flex items-center justify-between px-4 z-40 relative flex-shrink-0 pointer-events-auto">
+            <div className="flex items-center gap-3">
+              <button
+                onClick={() => {
+                  setViewState('wizard');
+                  if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current);
+                }}
+                className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-850 hover:bg-slate-800 border border-slate-750 rounded text-xs font-semibold text-slate-300 transition"
+                title="Voltar ao Assistente de Setup"
+              >
+                <ListRestart size={13} className="text-blue-450" />
+                Configurar Nova Planta
+              </button>
+              <button
+                onClick={() => setResetCounter(prev => prev + 1)}
+                className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-850 hover:bg-slate-800 border border-slate-750 rounded text-xs font-semibold text-slate-300 transition"
+                title="Recentrar e realinhar todos os painéis flutuantes"
+              >
+                <Compass size={13} className="text-blue-450" />
+                Recentrar Painéis
+              </button>
+              <div className="h-4 w-px bg-slate-700" />
+              <h2 className="text-[10px] font-bold uppercase tracking-wider text-slate-400 hidden sm:block">
+                Planta: <span className="text-slate-150 font-mono lowercase capitalize">{selectedPreset === 'empty' ? 'Carregada' : selectedPreset}</span>
+              </h2>
+            </div>
+
+            {/* Quick Actions Bar */}
+            <div className="flex items-center gap-1 sm:gap-2">
+              
+              {/* Tool Option 1: Move map */}
+              <button
+                id="tool-move"
+                onClick={() => setSelectedTool('move')}
+                className={`flex items-center gap-1 px-2.5 py-1 rounded text-xs font-bold transition ${
+                  selectedTool === 'move'
+                    ? 'bg-slate-700 text-white border border-slate-600'
+                    : 'bg-slate-800 text-slate-400 border border-slate-700 hover:bg-slate-700 hover:text-slate-100'
+                }`}
+                title="Desativa interações para arrastar e navegar pelo mapa livremente"
+              >
+                <Move size={12} />
+                <span className="hidden md:inline text-[11px]">Mover</span>
+              </button>
+
+              <div className="h-4 w-px bg-slate-700" />
+
+              {/* Material tool selections */}
+              <div className="flex items-center bg-slate-800 rounded p-0.5 border border-slate-700">
+                <button
+                  id="tool-brick"
+                  onClick={() => {
+                    setSelectedTool('brick');
+                    setSelectedMaterial('brick');
+                  }}
+                  className={`px-2 py-0.5 rounded text-[11px] font-semibold flex items-center gap-1 transition ${
+                    selectedTool === 'brick' ? 'bg-blue-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                  title="Desenhar paredes de Tijolo (Atenuação forte)"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-blue-500 inline-block block"></span>
+                  <span className="hidden xl:inline">Tijolo</span>
+                </button>
+                <button
+                  id="tool-concrete"
+                  onClick={() => {
+                    setSelectedTool('concrete');
+                    setSelectedMaterial('concrete');
+                  }}
+                  className={`px-2 py-0.5 rounded text-[11px] font-semibold flex items-center gap-1 transition ${
+                    selectedTool === 'concrete' ? 'bg-slate-550 text-white shadow' : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                  title="Desenhar paredes de Concreto Armado (Barreira imensa)"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-white inline-block block"></span>
+                  <span className="hidden xl:inline">Concreto</span>
+                </button>
+                <button
+                  id="tool-wood"
+                  onClick={() => {
+                    setSelectedTool('wood');
+                    setSelectedMaterial('wood');
+                  }}
+                  className={`px-2 py-0.5 rounded text-[11px] font-semibold flex items-center gap-1 transition ${
+                    selectedTool === 'wood' ? 'bg-red-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                  title="Desenhar móveis/portas de Madeira (Atenuação leve)"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-red-500 inline-block block"></span>
+                  <span className="hidden xl:inline">Madeira</span>
+                </button>
+                <button
+                  id="tool-glass"
+                  onClick={() => {
+                    setSelectedTool('glass');
+                    setSelectedMaterial('glass');
+                  }}
+                  className={`px-2 py-0.5 rounded text-[11px] font-semibold flex items-center gap-1 transition ${
+                    selectedTool === 'glass' ? 'bg-green-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                  title="Desenhar divisórias de Vidro (Reflete e recocheteia)"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-green-500 inline-block block"></span>
+                  <span className="hidden xl:inline">Vidro</span>
+                </button>
+              </div>
+
+              {/* Tool Option 2: Add Router Beacon */}
+              <button
+                id="tool-source"
+                onClick={() => setSelectedTool('source')}
+                className={`flex items-center gap-1 px-2.5 py-1 rounded text-xs font-bold transition ${
+                  selectedTool === 'source'
+                    ? 'bg-blue-600 text-white border border-blue-500'
+                    : 'bg-slate-800 text-blue-400 border border-slate-700 hover:bg-slate-700'
+                }`}
+                title="Clique no mapa para colocar um Roteador Wi-Fi Amplificado Extra"
+              >
+                <Plus size={12} />
+                <span className="hidden md:inline text-[11px]">+ Wifi</span>
+              </button>
+
+              {/* Tool Option 3: Eraser */}
+              <button
+                id="tool-eraser"
+                onClick={() => setSelectedTool('eraser')}
+                className={`flex items-center gap-1 p-1 rounded text-xs font-bold transition ${
+                  selectedTool === 'eraser'
+                    ? 'bg-rose-600 text-white border border-rose-500'
+                    : 'bg-slate-800 text-rose-400 border border-slate-700 hover:bg-slate-700'
+                }`}
+                title="Borracha para remover paredes e obstáculos no mapa"
+              >
+                <Eraser size={12} />
+              </button>
+
+              <div className="h-4 w-px bg-slate-700" />
+
+              {/* Wipe Field controls */}
+              <button
+                onClick={handleDrainField}
+                className="p-1 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-400 hover:text-slate-100 rounded transition"
+                title="Esvaziar frentes de onda (Reset do campo de propagação instantânea)"
+              >
+                <RotateCcw size={12} />
+              </button>
+
+              <button
+                onClick={handleClearWallsAll}
+                className="p-1 bg-slate-800 hover:bg-rose-950/40 border border-slate-700 hover:border-rose-900/40 text-rose-400 hover:text-rose-100 rounded transition"
+                title="Limpar todos os obstáculos"
+              >
+                <Trash2 size={12} />
+              </button>
+
+            </div>
+          </header>
+
+          {/* Simulation Central Interactive Workspace Viewport */}
+          <div 
+            ref={viewportRef}
+            onMouseDown={handleMouseDownViewport}
+            onMouseMove={handleMouseMoveViewport}
+            onMouseUp={handleMouseUpViewport}
+            onMouseLeave={handleMouseUpViewport}
+            onWheel={handleWheelViewport}
+            onTouchStart={handleTouchStartViewport}
+            onTouchMove={handleTouchMoveViewport}
+            onTouchEnd={handleTouchEndViewport}
+            className={`flex-1 overflow-hidden relative select-none flex items-center justify-center p-4 bg-zinc-950 z-10 ${
+              selectedTool === 'move' ? (isPanning ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-crosshair'
+            }`}
+          >
+            {/* GOOGLE MAPS STYLE SCALE & ZOOM VIEWPORT LAYER */}
+            <div
+              style={{
+                transform: `translate(${panX}px, ${panY}px) scale(${zoom})`,
+                transition: isPanning ? 'none' : 'transform 100ms ease-out',
+                transformOrigin: 'center center',
+              }}
+              className="relative shadow-2xl rounded-xl border border-zinc-800/60 bg-zinc-900 flex-shrink-0"
+              onClick={(e) => {
+                // Focus container to bring any panels on top
+                onFocusSimulationWorkspace();
+              }}
+            >
+              
+              {/* Outer boundary metrics indicators */}
+              <div className="absolute top-0 left-0 right-0 h-4 bg-zinc-950/60 flex items-center justify-between px-3 text-[9px] font-mono text-zinc-500 rounded-t-xl z-20 select-none">
+                <span>0m</span>
+                <span>{(gridScale/2).toFixed(1)}m</span>
+                <span>{gridScale}m</span>
+              </div>
+
+              {/* Actual 2D Simulation Physics Canvas */}
+              {/* Scale canvas dimensions (Grid is 200x130, scale factor 4x renders clear 800x520 canvas) */}
+              <canvas
+                id="simulation-physics-canvas"
+                ref={canvasRef}
+                width={200}
+                height={130}
+                style={{
+                  width: '800px',
+                  height: '520px',
+                }}
+                className="bg-black select-none pointer-events-auto block rounded-xl touch-none"
+                onMouseDown={handleCanvasMouseDown}
+                onMouseMove={handleCanvasMouseMove}
+                onMouseUp={handleCanvasMouseUp}
+                onMouseLeave={() => setHoverInfo(null)}
+                onTouchStart={(e) => {
+                  if (selectedTool !== 'move') {
+                    e.preventDefault();
+                  }
+                  handleCanvasTouchStart(e);
+                }}
+                onTouchMove={(e) => {
+                  if (selectedTool !== 'move') {
+                    e.preventDefault();
+                  }
+                  handleCanvasTouchMove(e);
+                }}
+                onTouchEnd={(e) => {
+                  if (selectedTool !== 'move') {
+                    e.preventDefault();
+                  }
+                  handleCanvasTouchEnd(e);
+                }}
+              />
+
+              <div className="absolute bottom-0 left-0 right-0 h-4 bg-zinc-950/85 backdrop-blur-sm flex items-center justify-between px-3 text-[9px] font-mono text-zinc-400 rounded-b-xl z-20 select-none">
+                {hoverInfo ? (
+                  <div className="flex w-full justify-between items-center">
+                    <span className="flex items-center gap-1.5">
+                      <span className="text-zinc-650 font-bold">POSIÇÃO:</span>
+                      <strong className="text-zinc-200">X: {((hoverInfo.x * gridScale) / 200).toFixed(1)}m</strong>
+                      <span className="text-zinc-700">|</span>
+                      <strong className="text-zinc-200">Y: {((hoverInfo.y * gridScale) / 200).toFixed(1)}m</strong>
+                    </span>
+                    <span className="flex items-center gap-1.5">
+                      <span className="text-zinc-650 font-bold">POTÊNCIA:</span>
+                      <strong className={hoverInfo.db > -50 ? 'text-emerald-400' : hoverInfo.db > -65 ? 'text-green-400' : hoverInfo.db > -80 ? 'text-amber-400' : 'text-rose-500'}>
+                        {hoverInfo.db} dBm
+                      </strong>
+                    </span>
+                    <span className="flex items-center gap-1.5">
+                      <span className="text-zinc-650 font-bold">OBSTÁCULO:</span>
+                      <strong className="text-zinc-200">{hoverInfo.material}</strong>
+                    </span>
+                  </div>
+                ) : (
+                  <>
+                    <span>Resolução: 200 x 130 nodes (Física FDTD)</span>
+                    <span className="text-blue-400 font-semibold animate-pulse">Passe o mouse na planta para inspecionar potência (dBm) sob demanda</span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* FLOATING ACTION OVERLAYS FOR VIEWPORT PAN/ZOOM CONTROLS (Corner scale widget) */}
+            <div className="absolute bottom-6 right-6 flex flex-col gap-2 z-30 shadow bg-zinc-900/80 backdrop-blur-md rounded-lg p-1.5 border border-zinc-800 select-none pointer-events-auto">
+              <button
+                onClick={handleZoomIn}
+                className="p-1.5 hover:bg-zinc-800 rounded text-zinc-300 hover:text-white transition"
+                title="Aumentar Zoom"
+              >
+                <Plus size={14} />
+              </button>
+              <button
+                onClick={handleZoomOut}
+                className="p-1.5 hover:bg-zinc-800 rounded text-zinc-300 hover:text-white transition"
+                title="Diminuir Zoom"
+              >
+                <Minus size={14} />
+              </button>
+              <div className="h-px bg-zinc-800 w-full" />
+              <button
+                onClick={handleZoomReset}
+                className="p-1.5 hover:bg-zinc-800 rounded text-zinc-400 hover:text-zinc-100 transition flex items-center justify-center"
+                title="Recentralizar visualização"
+              >
+                <Maximize size={12} />
+              </button>
+              <div className="text-[10px] text-center text-zinc-500 font-mono mt-0.5 select-none">{Math.round(zoom * 100)}%</div>
+            </div>
+
+            {/* DRAGGABLE & PANEL LAYERS */}
+            {panels.map((panel) => (
+              <FloatingPanel
+                key={panel.id + '_' + resetCounter}
+                id={panel.id}
+                title={panel.title}
+                initialX={panel.x}
+                initialY={panel.y}
+                width={panel.width}
+                minimized={panel.minimized}
+                zIndex={panel.zIndex}
+                onMinimizeToggle={handleMinimizeToggle}
+                onFocus={handlePanelFocus}
+                containerRef={viewportRef}
+              >
+                {/* 1. Control Panel content */}
+                {panel.id === 'controls' && (
+                  <div className="space-y-4">
+                    
+                    {/* Solver Actions */}
+                    <div className="flex gap-2">
+                      <button
+                        onClick={() => setIsRunning(!isRunning)}
+                        className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition select-none ${
+                          isRunning 
+                            ? 'bg-amber-600 hover:bg-amber-500 text-white' 
+                            : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                        }`}
+                      >
+                        {isRunning ? <Pause size={14} /> : <Play size={14} />}
+                        {isRunning ? 'Pausar Simulação' : 'Iniciar Simulação'}
+                      </button>
+                    </div>
+
+                    {/* Speed Selector */}
+                    <div>
+                      <div className="flex justify-between items-center text-xs font-semibold text-zinc-400 mb-1.5">
+                        <span>Resolução Temporal:</span>
+                        <span className="text-zinc-200 font-mono">{simulationSpeed}x (FDTD loops/frm)</span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1 bg-zinc-900 rounded-lg p-0.5 border border-zinc-800/80">
+                        {[1, 2, 3].map((val) => (
+                          <button
+                            key={val}
+                            onClick={() => setSimulationSpeed(val)}
+                            className={`py-1 text-xs font-mono font-bold rounded transition ${
+                              simulationSpeed === val 
+                                ? 'bg-blue-600 text-white' 
+                                : 'text-zinc-500 hover:text-zinc-300'
+                            }`}
+                          >
+                            {val}x
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Visualizer Mode Selector */}
+                    <div>
+                      <div className="flex items-center gap-1 text-xs font-semibold text-zinc-400 mb-2">
+                        <Layers size={13} className="text-blue-400" />
+                        <span>Modo de Visualização:</span>
+                      </div>
+                      <div className="flex flex-col gap-1.5">
+                        
+                        <label className="flex items-center gap-2 cursor-pointer p-2 bg-zinc-900/30 hover:bg-zinc-900/60 rounded-lg border border-zinc-900/80 transition text-xs select-none">
+                          <input
+                            type="radio"
+                            name="visualMode"
+                            checked={visualMode === 'waves'}
+                            onChange={() => setVisualMode('waves')}
+                            className="accent-blue-500 outline-none h-4 w-4"
+                          />
+                          <div>
+                            <span className="font-semibold block text-zinc-200">Ondas em Tempo Real</span>
+                            <span className="text-[10px] text-zinc-500 block">Exibe frentes e cristas propagando de forma senoidal.</span>
+                          </div>
+                        </label>
+
+                        <label className="flex items-center gap-2 cursor-pointer p-2 bg-zinc-900/30 hover:bg-zinc-900/60 rounded-lg border border-zinc-900/80 transition text-xs select-none">
+                          <input
+                            type="radio"
+                            name="visualMode"
+                            checked={visualMode === 'heatmap'}
+                            onChange={() => setVisualMode('heatmap')}
+                            className="accent-blue-500 outline-none h-4 w-4"
+                          />
+                          <div>
+                            <span className="font-semibold block text-zinc-200">Intensidade (Mapa de Calor)</span>
+                            <span className="text-[10px] text-zinc-500 block">Mostra a cobertura média de sinal estável de Wi-Fi.</span>
+                          </div>
+                        </label>
+
+                        <label className="flex items-center gap-2 cursor-pointer p-2 bg-zinc-900/30 hover:bg-zinc-900/60 rounded-lg border border-zinc-900/80 transition text-xs select-none">
+                          <input
+                            type="radio"
+                            name="visualMode"
+                            checked={visualMode === 'blended'}
+                            onChange={() => setVisualMode('blended')}
+                            className="accent-blue-500 outline-none h-4 w-4"
+                          />
+                          <div>
+                            <span className="font-semibold block text-zinc-200">Misto (Ondas + Mapa)</span>
+                            <span className="text-[10px] text-zinc-500 block">Combina o mapa de cobertura estático com pulsações senoidais.</span>
+                          </div>
+                        </label>
+
+                      </div>
+                    </div>
+
+                  </div>
+                )}
+
+                {/* 2. active routers panel */}
+                {panel.id === 'routers' && (
+                  <div className="space-y-4">
+                    {/* Add router shortcut helper */}
+                    <div className="flex gap-1">
+                      <button
+                        onClick={handleAddRouterHot}
+                        className="w-full py-1.5 px-3 border border-dashed border-blue-850 bg-blue-950/20 hover:bg-blue-950/40 hover:border-blue-500 rounded-lg text-xs font-bold text-blue-400 flex items-center justify-center gap-1.5 transition select-none"
+                      >
+                        <Plus size={14} /> Colocar Novo Roteador
+                      </button>
+                    </div>
+
+                    {routers.length === 0 ? (
+                      <p className="text-zinc-500 text-xs text-center p-3 italic bg-zinc-950/40 rounded-lg border border-zinc-900">Nenhum roteador ativo. Use a ferramenta "+ Wifi" ou adicione um acima para propagar sinais.</p>
+                    ) : (
+                      <div className="space-y-2 max-h-[220px] overflow-y-auto custom-scrollbar pr-0.5">
+                        {routers.map((src, ridx) => {
+                          const isSel = selectedRouterId === src.id;
+                          return (
+                            <div
+                              key={src.id}
+                              onClick={() => setSelectedRouterId(src.id)}
+                              className={`p-2 rounded-xl border transition cursor-pointer flex flex-col justify-between ${
+                                isSel 
+                                  ? 'border-blue-600 bg-blue-950/15' 
+                                  : 'border-zinc-900 bg-zinc-950/35 hover:border-zinc-800'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between mb-1">
+                                <div className="flex items-center gap-1.5 overflow-hidden">
+                                  <span 
+                                    className="w-2.5 h-2.5 rounded-full shrink-0" 
+                                    style={{ backgroundColor: src.color }} 
+                                  />
+                                  <span className="text-xs font-bold text-zinc-100 truncate font-display">{src.name}</span>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    type="checkbox"
+                                    checked={src.enabled}
+                                    onChange={(e) => handleUpdateRouter(src.id, { enabled: e.target.checked })}
+                                    onClick={(event) => event.stopPropagation()}
+                                    className="accent-blue-500 outline-none w-3.5 h-3.5 rounded"
+                                    title="Ligar/Desligar roteador"
+                                  />
+                                  <button
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      handleDeleteRouter(src.id);
+                                    }}
+                                    className="p-1 text-zinc-500 hover:text-rose-400 transition"
+                                    title="Remover roteador"
+                                  >
+                                    <Trash2 size={12} />
+                                  </button>
+                                </div>
+                              </div>
+
+                              {/* Nested configurations if router is selected */}
+                              {isSel && (
+                                <div className="space-y-2.5 mt-2 border-t border-zinc-900 pt-2 text-[11px] text-zinc-400" onClick={(e) => e.stopPropagation()}>
+                                  {/* Power adjust */}
+                                  <div>
+                                    <div className="flex justify-between font-mono mb-1">
+                                      <span>Potência:</span>
+                                      <span className="text-zinc-200 font-bold">{(src.power * 100).toFixed(0)}%</span>
+                                    </div>
+                                    <input
+                                      type="range"
+                                      min="0.2"
+                                      max="2.5"
+                                      step="0.1"
+                                      value={src.power}
+                                      onChange={(e) => handleUpdateRouter(src.id, { power: Number(e.target.value) })}
+                                      className="w-full h-1 bg-zinc-850 rounded accent-blue-500 cursor-pointer"
+                                    />
+                                  </div>
+
+                                  {/* Frequency adjust */}
+                                  <div>
+                                    <div className="flex justify-between font-mono mb-1">
+                                      <span>Frequência:</span>
+                                      <span className="text-zinc-200 font-bold">{src.frequency === 2.4 ? '2.4 GHz' : src.frequency === 5.0 ? '5.0 GHz' : `${src.frequency.toFixed(1)} GHz (custom)`}</span>
+                                    </div>
+                                    <input
+                                      type="range"
+                                      min="1.5"
+                                      max="8.0"
+                                      step="0.1"
+                                      value={src.frequency}
+                                      onChange={(e) => handleUpdateRouter(src.id, { frequency: Number(e.target.value) })}
+                                      className="w-full h-1 bg-zinc-850 rounded accent-blue-500 cursor-pointer"
+                                    />
+                                  </div>
+
+                                  {/* Coords log */}
+                                  <div className="flex justify-between text-[10px] items-center text-zinc-500 font-mono mt-0.5">
+                                    <span>Posição:</span>
+                                    <span>X: {src.x} | Y: {src.y} | Métrica: {getScaleInMeters(src.x)} x {getScaleInMeters(src.y)}</span>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 3. Obstacle Drawing tool palette */}
+                {panel.id === 'drawing' && (
+                  <div className="space-y-3.5">
+                    
+                    {/* Brush type switcher */}
+                    <div>
+                      <span className="text-[11px] font-semibold text-slate-500 block mb-1">Modo do Pincel:</span>
+                      <div className="grid grid-cols-2 gap-1.5 p-0.5 bg-slate-800 rounded-lg border border-slate-700">
+                        <button
+                          onClick={() => setDrawMode('line')}
+                          className={`py-1 text-xs font-semibold rounded transition ${
+                            drawMode === 'line' ? 'bg-blue-600 text-white shadow' : 'text-slate-500 hover:text-slate-300'
+                          }`}
+                        >
+                          Desenhar Linhas (Paredes)
+                        </button>
+                        <button
+                          onClick={() => setDrawMode('rect')}
+                          className={`py-1 text-xs font-semibold rounded transition ${
+                            drawMode === 'rect' ? 'bg-blue-600 text-white shadow' : 'text-slate-500 hover:text-slate-300'
+                          }`}
+                        >
+                          Retângulos (Cômodos)
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Thickness slider (Only for lines) */}
+                    {drawMode === 'line' && (
+                      <div>
+                        <div className="flex justify-between items-center text-[11px] font-semibold text-slate-500 mb-1">
+                          <span>Espessura da Parede:</span>
+                          <span className="text-slate-300 font-mono font-bold">{brushThickness} pixels</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="1"
+                          max="6"
+                          step="1"
+                          value={brushThickness}
+                          onChange={(e) => setBrushThickness(Number(e.target.value))}
+                          className="w-full h-1 bg-slate-850 rounded accent-blue-500 cursor-pointer"
+                        />
+                      </div>
+                    )}
+
+                    {/* Quick Physical attenuation list */}
+                    <div className="border-t border-slate-850 pt-2.5">
+                      <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1.5">Física dos Obstáculos</span>
+                      <div className="space-y-1.5 text-[11px]">
+                        
+                        <div className="flex justify-between items-center p-1.5 bg-slate-950/40 rounded-lg border border-slate-900 hover:border-slate-800 transition">
+                          <div className="flex items-center gap-1.5">
+                            <span className="w-2 h-2 rounded bg-red-500 inline-block"></span>
+                            <span className="font-bold text-slate-300">Madeira</span>
+                          </div>
+                          <span className="font-mono text-slate-400">Atn: <strong className="text-slate-300">-3 dB</strong> / Vel: <strong className="text-slate-300">0.7c</strong></span>
+                        </div>
+
+                        <div className="flex justify-between items-center p-1.5 bg-slate-950/40 rounded-lg border border-slate-900 hover:border-slate-800 transition">
+                          <div className="flex items-center gap-1.5">
+                            <span className="w-2 h-2 rounded bg-green-500 inline-block"></span>
+                            <span className="font-bold text-slate-300">Vidro</span>
+                          </div>
+                          <span className="font-mono text-slate-400">Atn: <strong className="text-slate-300">-0.5 dB</strong> / Vel: <strong className="text-slate-300">0.6c</strong></span>
+                        </div>
+
+                        <div className="flex justify-between items-center p-1.5 bg-slate-950/40 rounded-lg border border-slate-900 hover:border-slate-800 transition">
+                          <div className="flex items-center gap-1.5">
+                            <span className="w-2 h-2 rounded bg-blue-500 inline-block"></span>
+                            <span className="font-bold text-slate-300">Tijolo</span>
+                          </div>
+                          <span className="font-mono text-slate-400">Atn: <strong className="text-zinc-350">-12 dB</strong> / Vel: <strong className="text-zinc-350">0.5c</strong></span>
+                        </div>
+
+                        <div className="flex justify-between items-center p-1.5 bg-slate-950/40 rounded-lg border border-slate-900 hover:border-slate-800 transition">
+                          <div className="flex items-center gap-1.5">
+                            <span className="w-2 h-2 border border-slate-600 rounded bg-white inline-block"></span>
+                            <span className="font-bold text-slate-300">Concreto</span>
+                          </div>
+                          <span className="font-mono text-slate-350">Atn: <strong className="text-slate-300">-28 dB</strong> / Vel: <strong className="text-slate-300">0.3c</strong></span>
+                        </div>
+
+                      </div>
+                    </div>
+
+                  </div>
+                )}
+
+                {/* 4. Coverage Statistics Diagnostics Dashboard */}
+                {panel.id === 'stats' && (
+                  <div className="space-y-4">
+                    
+                    {/* Coverage rings meters */}
+                    <div className="flex flex-col gap-2.5">
+                      
+                      {/* Metric A: Usable Coverage */}
+                      <div>
+                        <div className="flex justify-between items-center text-xs font-semibold mb-1">
+                          <span className="text-slate-400">Sinal Útil (Cobertura):</span>
+                          <span className={`${stats.coveragePercent > 70 ? 'text-emerald-400' : 'text-amber-400'} font-bold font-mono text-xs`}>
+                            {stats.coveragePercent}%
+                          </span>
+                        </div>
+                        <div className="w-full bg-slate-950 rounded-full h-2 overflow-hidden border border-slate-800">
+                          <div 
+                            className="bg-gradient-to-r from-emerald-500 to-green-400 h-full rounded-full transition-all duration-300"
+                            style={{ width: `${stats.coveragePercent}%` }}
+                          />
+                        </div>
+                      </div>
+
+                      {/* Metric B: Shadows/Dead Zones */}
+                      <div>
+                        <div className="flex justify-between items-center text-xs font-semibold mb-1">
+                          <span className="text-slate-400">Zonas de Sombra (Sem Sinal):</span>
+                          <span className={`${stats.deadZonePercent < 20 ? 'text-slate-400' : 'text-rose-400'} font-bold font-mono text-xs`}>
+                            {stats.deadZonePercent}%
+                          </span>
+                        </div>
+                        <div className="w-full bg-slate-950 rounded-full h-2 overflow-hidden border border-slate-800">
+                          <div 
+                            className="bg-gradient-to-r from-rose-500 to-red-600 h-full rounded-full transition-all duration-300"
+                            style={{ width: `${stats.deadZonePercent}%` }}
+                          />
+                        </div>
+                      </div>
+
+                    </div>
+
+                    <div className="h-px bg-slate-800 w-full" />
+
+                    {/* Numeric Telemetry dB readings */}
+                    <div className="grid grid-cols-2 gap-2 text-center">
+                      <div className="bg-slate-950/60 p-2 rounded-xl border border-slate-800 font-mono">
+                        <span className="text-[10px] text-slate-500 block">Sinal Médio (dBm)</span>
+                        <span className={`text-sm font-bold block mt-0.5 ${stats.avgSignalDb > -60 ? 'text-emerald-400' : stats.avgSignalDb > -75 ? 'text-amber-400' : 'text-rose-400'}`}>
+                          {stats.avgSignalDb} dBm
+                        </span>
+                      </div>
+                      <div className="bg-slate-900/60 p-2 rounded-xl border border-slate-800 font-mono">
+                        <span className="text-[10px] text-slate-500 block">Densidade Paredes</span>
+                        <span className="text-slate-200 font-bold block mt-0.5 text-sm">
+                          {stats.totalObstaclesPercent}%
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Quality Scale rating block */}
+                    <div className="bg-slate-850/40 p-2.5 rounded border border-slate-800 text-[10px] space-y-1 text-slate-400">
+                      <span className="font-bold text-slate-300 flex items-center gap-1 mb-1"><Trophy size={11} className="text-amber-400" />Escala Wi-Fi Homologada:</span>
+                      <div className="flex items-center gap-2"><span className="w-2.5 h-1.5 bg-red-650 rounded"></span><span>Excelente: &gt; -50 dBm</span></div>
+                      <div className="flex items-center gap-2"><span className="w-2.5 h-1.5 bg-green-500 rounded"></span><span>Bom: -50 a -65 dBm (ideal para Home-Office)</span></div>
+                      <div className="flex items-center gap-2"><span className="w-2.5 h-1.5 bg-blue-500 rounded"></span><span>Fraco: -65 a -80 dBm (frequentes quedas)</span></div>
+                      <div className="flex items-center gap-2"><span className="w-2.5 h-1.5 bg-indigo-900 rounded"></span><span>Nenhum: &lt; -85 dBm (zona de sombra completa)</span></div>
+                    </div>
+
+                  </div>
+                )}
+
+                {/* 5. floor plan uploader and settings */}
+                {panel.id === 'floorplan' && (
+                  <div className="space-y-3.5">
+                    <span className="text-[11px] text-slate-400 block leading-relaxed">
+                      Envie uma imagem JPG, PNG ou SVG. Use cores primárias para desenhar os compartimentos, e nós calibraremos os obstáculos na física ideal:
+                    </span>
+                    
+                    <label className="flex flex-col items-center justify-center border border-dashed border-slate-700 hover:border-blue-600 bg-slate-950/60 p-4 cursor-pointer transition rounded-xl relative group">
+                      <input 
+                        type="file" 
+                        accept="image/*" 
+                        onChange={handleFileUpload} 
+                        className="hidden" 
+                      />
+                      {loadingFile ? (
+                        <div className="flex items-center gap-2 font-medium text-xs text-blue-400">
+                          <RefreshCw size={14} className="animate-spin" />
+                          Atualizando física...
+                        </div>
+                      ) : (
+                        <div className="text-center">
+                          <Upload size={16} className="text-slate-500 mx-auto mb-1 group-hover:text-blue-400 transition" />
+                          <span className="text-xs font-semibold block text-slate-300 group-hover:text-white transition">Carregar Planta</span>
+                          <span className="text-[9px] text-slate-650 mt-0.5 block">Substitui obstáculos ativos</span>
+                        </div>
+                      )}
+                    </label>
+
+                    {/* Scale Calibration */}
+                    <div>
+                      <div className="flex justify-between items-center text-xs font-semibold text-slate-400 mb-1.5">
+                        <span>Largura da Planta (Escala):</span>
+                        <span className="text-blue-400 font-mono font-bold">{gridScale}m</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="6"
+                        max="40"
+                        step="2"
+                        value={gridScale}
+                        onChange={(e) => setGridScale(Number(e.target.value))}
+                        className="w-full h-1 bg-slate-850 rounded accent-blue-500 cursor-pointer"
+                      />
+                    </div>
+
+                    <p className="text-[9px] text-slate-500 bg-slate-950/40 p-2 rounded border border-slate-800">
+                      <strong>Dica de Wi-Fi real:</strong> Paredes paralelas a transmissões sofrem muito mais perigo de recepção pois a espessura efetiva do canal aumenta de acordo com o cosseno do ângulo incidente (Fisiologia Wave attenuation).
+                    </p>
+                  </div>
+                )}
+              </FloatingPanel>
+            ))}
+
+            {/* DOCKED MINIMIZED BADGE BAR (Shown in the bottom left of workspace screen) */}
+            <div className="absolute bottom-6 left-6 flex items-center gap-2 z-30 select-none pointer-events-auto flex-wrap">
+              {panels.map((p) => {
+                if (!p.minimized) return null;
+                return (
+                  <button
+                    key={p.id}
+                    onClick={() => handleMinimizeToggle(p.id)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-900/90 hover:bg-slate-800 border border-slate-700 hover:border-slate-600 rounded text-xs font-bold text-slate-350 shadow-xl transition-all cursor-pointer animate-fade-in"
+                  >
+                    <Plus size={12} className="text-blue-450" />
+                    {p.title}
+                  </button>
+                );
+              })}
+            </div>
+
+          </div>
+
+        </div>
+      )}
+
+      {/* FOOTER METRIC BRAND */}
+      <footer className="h-8 bg-slate-950 border-t border-slate-900 flex items-center justify-between px-4 text-[10px] text-slate-500 font-mono z-20 flex-shrink-0 select-none">
+        <div className="flex items-center gap-1.5">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+          <span>Física FDTD: Conectado à grade 200x130</span>
+        </div>
+        <div>
+          <span>Desenvolvido na plataforma Google AI Studio de Alto Rendimento</span>
+        </div>
+      </footer>
+
+    </div>
+  );
+
+  // Helper inside click of simulation space to focus canvas or restore indexes
+  function onFocusSimulationWorkspace() {
+    setSelectedRouterId(null);
+  }
+}

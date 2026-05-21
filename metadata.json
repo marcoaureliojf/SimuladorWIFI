@@ -1,0 +1,6 @@
+{
+  "name": "Simulador de Sinal Wi-Fi",
+  "description": "Simulador físico interativo 2D de propagação de ondas eletromagnéticas (FDTD) com plantas baixas personalizadas, colocação de roteadores e mapas de calor de cobertura.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
