@@ -642,15 +642,15 @@ export class SimulationEngine {
           g_base = matProps.rgb[1];
           b_base = matProps.rgb[2];
 
-          // Differentiate materials and give them soft dark inner shading
+          // Differentiate materials according to their mapped legendary colors
           if (matType === 'concrete') {
-            r_base = 180; g_base = 185; b_base = 195; // realistic concrete color
+            r_base = 241; g_base = 245; b_base = 249; // Concreto (Branco/Slate)
           } else if (matType === 'wood') {
-            r_base = 160; g_base = 100; b_base = 65; // warm wood brown
+            r_base = 239; g_base = 68; b_base = 68; // Madeira (Vermelho)
           } else if (matType === 'brick') {
-            r_base = 180; g_base = 80; b_base = 60; // terra cotta brick
+            r_base = 59; g_base = 130; b_base = 246; // Tijolo (Azul)
           } else if (matType === 'glass') {
-            r_base = 160; g_base = 220; b_base = 250; // translucent cyan glass
+            r_base = 34; g_base = 197; b_base = 94; // Vidro (Verde)
           }
         }
 
