@@ -74,6 +74,9 @@ export interface RouterSource {
   enabled: boolean;
   color: string; // Color identifier for source visualizations
   phaseOffset: number; // For simulating multiple antennas / interference manipulation
+  ssids?: string[]; // Up to 4 SSIDs representing different networks
+  channel?: number; // Wi-Fi channel (e.g. 1, 6, 11 for 2.4GHz OR 36, 40 etc for 5GHz)
+  frequencyBand?: '2.4GHz' | '5GHz'; // Operational band
 }
 
 export type ToolType = 'move' | 'source' | 'wood' | 'glass' | 'brick' | 'concrete' | 'eraser';

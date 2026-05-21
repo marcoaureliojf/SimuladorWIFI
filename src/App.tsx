@@ -47,6 +47,28 @@ const INITIAL_PANELS = [
   { id: 'floorplan', title: 'Carregar Planta Baixa', x: 1100, y: 330, width: 280, minimized: false, zIndex: 10 },
 ];
 
+const CHANNELS_24 = [1, 6, 11];
+const CHANNELS_50 = [36, 40, 44, 48, 149, 153, 157, 161];
+
+const getPhysicsFrequencyValue = (band: '2.4GHz' | '5GHz', channel: number): number => {
+  if (band === '2.4GHz') {
+    if (channel === 1) return 2.4;
+    if (channel === 6) return 3.4;
+    if (channel === 11) return 4.4;
+    return 2.4 + (channel - 1) * 0.15;
+  } else {
+    if (channel === 36) return 5.0;
+    if (channel === 40) return 5.3;
+    if (channel === 44) return 5.6;
+    if (channel === 48) return 5.9;
+    if (channel === 149) return 6.2;
+    if (channel === 153) return 6.5;
+    if (channel === 157) return 6.8;
+    if (channel === 161) return 7.1;
+    return 5.0 + (channel - 36) * 0.08;
+  }
+};
+
 export default function App() {
   // Screen views: 'wizard' (setup layout) or 'simulation' (the interactive workspace)
   const [viewState, setViewState] = useState<'wizard' | 'simulation'>('wizard');
@@ -165,16 +187,21 @@ export default function App() {
     engine.loadProceduralPreset(selectedPreset);
 
     // Form first router beacon source directly in the center
+    const initialBand = initialRouterFreq < 4.0 ? '2.4GHz' : '5GHz';
+    const initialChannel = initialBand === '2.4GHz' ? 6 : 36;
     const primaryRouter: RouterSource = {
       id: 'wifi_0',
       x: 100,
       y: 65,
       name: 'Roteador Principal (Sala)',
       power: initialRouterPower,
-      frequency: initialRouterFreq,
+      frequency: getPhysicsFrequencyValue(initialBand, initialChannel),
       enabled: true,
       color: routerColors[0],
-      phaseOffset: 0
+      phaseOffset: 0,
+      frequencyBand: initialBand,
+      channel: initialChannel,
+      ssids: [`WiFi_Sala_${initialBand === '2.4GHz' ? '2.4G' : '5G'}`]
     };
 
     engine.sources = [primaryRouter];
@@ -487,16 +514,25 @@ export default function App() {
       // Add a fresh router beacon at selection
       const newRouterId = `wifi_${Date.now()}`;
       const colorIndex = routers.length % routerColors.length;
+      const band = initialRouterFreq < 4.0 ? '2.4GHz' : '5GHz';
+      // Pick a channel sequentially to avoid instant conflict
+      const defaultChannel = band === '2.4GHz'
+        ? (CHANNELS_24[routers.length % CHANNELS_24.length])
+        : (CHANNELS_50[routers.length % CHANNELS_50.length]);
+
       const freshRouter: RouterSource = {
         id: newRouterId,
         x: end.x,
         y: end.y,
         name: `Roteador Booster #${routers.length + 1}`,
         power: initialRouterPower,
-        frequency: initialRouterFreq,
+        frequency: getPhysicsFrequencyValue(band, defaultChannel),
         enabled: true,
         color: routerColors[colorIndex],
-        phaseOffset: 0
+        phaseOffset: 0,
+        frequencyBand: band,
+        channel: defaultChannel,
+        ssids: [`Booster_N${routers.length + 1}_${band === '2.4GHz' ? '2.4G' : '5G'}`]
       };
 
       engine.sources.push(freshRouter);
@@ -1451,12 +1487,12 @@ export default function App() {
 
                               {/* Nested configurations if router is selected */}
                               {isSel && (
-                                <div className="space-y-2.5 mt-2 border-t border-zinc-900 pt-2 text-[11px] text-zinc-400" onClick={(e) => e.stopPropagation()}>
+                                <div className="space-y-3 mt-2 border-t border-zinc-900 pt-2 text-[11px] text-zinc-400" onClick={(e) => e.stopPropagation()}>
                                   {/* Power adjust */}
                                   <div>
                                     <div className="flex justify-between font-mono mb-1">
-                                      <span>Potência:</span>
-                                      <span className="text-zinc-200 font-bold">{(src.power * 100).toFixed(0)}%</span>
+                                      <span className="text-zinc-400">Potência de Sinal:</span>
+                                      <span className="text-zinc-200 font-bold font-mono">{(src.power * 100).toFixed(0)}%</span>
                                     </div>
                                     <input
                                       type="range"
@@ -1469,25 +1505,145 @@ export default function App() {
                                     />
                                   </div>
 
-                                  {/* Frequency adjust */}
+                                  {/* Band Selection tabs */}
                                   <div>
-                                    <div className="flex justify-between font-mono mb-1">
-                                      <span>Frequência:</span>
-                                      <span className="text-zinc-200 font-bold">{src.frequency === 2.4 ? '2.4 GHz' : src.frequency === 5.0 ? '5.0 GHz' : `${src.frequency.toFixed(1)} GHz (custom)`}</span>
+                                    <span className="block mb-1 text-[10px] text-zinc-500 font-mono tracking-wider uppercase font-semibold">Frequência / Banda:</span>
+                                    <div className="grid grid-cols-2 gap-1 bg-zinc-950 p-0.5 rounded-lg border border-zinc-900">
+                                      {(['2.4GHz', '5GHz'] as const).map((b) => {
+                                        const currentBand = src.frequencyBand || (src.frequency < 4.0 ? '2.4GHz' : '5GHz');
+                                        const isActive = currentBand === b;
+                                        return (
+                                          <button
+                                            key={b}
+                                            onClick={() => {
+                                              const newCh = b === '2.4GHz' ? 6 : 36;
+                                              const newFreq = getPhysicsFrequencyValue(b, newCh);
+                                              handleUpdateRouter(src.id, {
+                                                frequencyBand: b,
+                                                channel: newCh,
+                                                frequency: newFreq
+                                              });
+                                            }}
+                                            className={`py-1 text-center font-bold text-[10px] rounded transition ${
+                                              isActive 
+                                                ? 'bg-blue-650 text-white shadow-sm' 
+                                                : 'text-zinc-500 hover:text-zinc-300 hover:bg-zinc-900/40'
+                                            }`}
+                                          >
+                                            {b}
+                                          </button>
+                                        );
+                                      })}
                                     </div>
-                                    <input
-                                      type="range"
-                                      min="1.5"
-                                      max="8.0"
-                                      step="0.1"
-                                      value={src.frequency}
-                                      onChange={(e) => handleUpdateRouter(src.id, { frequency: Number(e.target.value) })}
-                                      className="w-full h-1 bg-zinc-850 rounded accent-blue-500 cursor-pointer"
-                                    />
+                                  </div>
+
+                                  {/* Channel Selection dropdown */}
+                                  <div>
+                                    <span className="block mb-1 text-[10px] text-zinc-500 font-mono tracking-wider uppercase font-semibold">Canal do Wi-Fi:</span>
+                                    {(() => {
+                                      const currentBand = src.frequencyBand || (src.frequency < 4.0 ? '2.4GHz' : '5GHz');
+                                      const currentChannel = src.channel || (currentBand === '2.4GHz' ? 6 : 36);
+                                      const availableChannels = currentBand === '2.4GHz' ? CHANNELS_24 : CHANNELS_50;
+                                      
+                                      return (
+                                        <select
+                                          value={currentChannel}
+                                          onChange={(e) => {
+                                            const val = Number(e.target.value);
+                                            const newFreq = getPhysicsFrequencyValue(currentBand, val);
+                                            handleUpdateRouter(src.id, {
+                                              channel: val,
+                                              frequency: newFreq
+                                            });
+                                          }}
+                                          className="w-full bg-zinc-950 text-zinc-200 border border-zinc-900 hover:border-zinc-800 focus:border-blue-600 outline-none rounded-lg p-1 text-xs font-semibold cursor-pointer select-none"
+                                        >
+                                          {availableChannels.map((ch) => (
+                                            <option key={ch} value={ch} className="bg-zinc-950 text-zinc-200">
+                                              Canal {ch} {currentBand === '2.4GHz' 
+                                                ? `(${2407 + ch * 5} MHz) ${ch === 6 || ch === 1 || ch === 11 ? '★ Recom.' : ''}` 
+                                                : `(${5180 + (ch - 36) * 5} MHz)`}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      );
+                                    })()}
+                                  </div>
+
+                                  {/* SSIDs manager */}
+                                  <div className="space-y-1.5 border-t border-zinc-900 pt-2">
+                                    <div className="flex justify-between items-center text-[10px] text-zinc-500 font-mono tracking-wider uppercase font-semibold">
+                                      <span>Nomes de Rede (SSIDs - Máx 4):</span>
+                                      <span className="font-bold text-zinc-400">{(src.ssids || []).length}/4</span>
+                                    </div>
+                                    <div className="space-y-1 max-h-[85px] overflow-y-auto custom-scrollbar">
+                                      {(src.ssids || []).map((ssid, sidx) => (
+                                        <div key={sidx} className="flex items-center justify-between bg-zinc-950/70 p-1.5 px-2 rounded-lg border border-zinc-900/60 hover:border-zinc-900 transition">
+                                          <span className="truncate text-zinc-300 font-medium font-mono text-[10px] flex items-center gap-1">
+                                            <span className="text-[9px] text-zinc-500">#{sidx+1}</span>
+                                            {ssid}
+                                          </span>
+                                          <button
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              const currentSsids = src.ssids || [];
+                                              const remains = currentSsids.filter((_, idx) => idx !== sidx);
+                                              handleUpdateRouter(src.id, { ssids: remains });
+                                            }}
+                                            className="text-zinc-600 hover:text-rose-400 p-0.5 transition"
+                                            title="Remover SSID"
+                                          >
+                                            <X size={10} />
+                                          </button>
+                                        </div>
+                                      ))}
+                                    </div>
+
+                                    {(src.ssids || []).length < 4 ? (
+                                      <div className="flex gap-1.5 mt-1" onClick={(e) => e.stopPropagation()}>
+                                        <input
+                                          type="text"
+                                          id={`new-ssid-input-${src.id}`}
+                                          placeholder="Novo SSID (ex: WiFi_Cozinha)"
+                                          onClick={(e) => e.stopPropagation()}
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter') {
+                                              e.preventDefault();
+                                              e.stopPropagation();
+                                              const element = document.getElementById(`new-ssid-input-${src.id}`) as HTMLInputElement;
+                                              const text = element.value.trim();
+                                              if (text) {
+                                                const currentSsids = src.ssids || [];
+                                                handleUpdateRouter(src.id, { ssids: [...currentSsids, text] });
+                                                element.value = '';
+                                              }
+                                            }
+                                          }}
+                                          className="w-full bg-zinc-950 border border-zinc-900 rounded-lg p-1.5 text-[10px] outline-none text-zinc-200 placeholder-zinc-600 focus:border-blue-600/80 transition"
+                                        />
+                                        <button
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            const element = document.getElementById(`new-ssid-input-${src.id}`) as HTMLInputElement;
+                                            const text = element.value.trim();
+                                            if (text) {
+                                              const currentSsids = src.ssids || [];
+                                              handleUpdateRouter(src.id, { ssids: [...currentSsids, text] });
+                                              element.value = '';
+                                            }
+                                          }}
+                                          className="px-2.5 bg-blue-600/80 hover:bg-blue-600 text-white rounded-lg text-xs font-bold transition flex items-center justify-center shrink-0"
+                                        >
+                                          +
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <p className="text-[9px] text-zinc-500 italic">Antena operando com limite máximo de 4 SSIDs virtuais cadastrados.</p>
+                                    )}
                                   </div>
 
                                   {/* Coords log */}
-                                  <div className="flex justify-between text-[10px] items-center text-zinc-500 font-mono mt-0.5">
+                                  <div className="flex justify-between text-[10px] items-center text-zinc-500 font-mono mt-0.5 border-t border-zinc-900 pt-1.5">
                                     <span>Posição:</span>
                                     <span>X: {src.x} | Y: {src.y} | Métrica: {getScaleInMeters(src.x)} x {getScaleInMeters(src.y)}</span>
                                   </div>
@@ -1496,6 +1652,110 @@ export default function App() {
                             </div>
                           );
                         })}
+                      </div>
+                    )}
+
+                    {/* SPECTRUM ANALYSIS AND AUTO OPTIMIZER */}
+                    {routers.length > 0 && (
+                      <div className="border-t border-zinc-900 mt-3 pt-3 space-y-2.5">
+                        <div className="flex justify-between items-center">
+                          <span className="text-[11px] font-bold text-zinc-350 flex items-center gap-1.5 select-none">
+                            <Sliders size={12} className="text-blue-400" /> Diagnóstico do Espectro
+                          </span>
+
+                          <button
+                            onClick={() => {
+                              const list24 = routers.filter(r => (r.frequencyBand || (r.frequency < 4.0 ? '2.4GHz' : '5GHz')) === '2.4GHz');
+                              const list50 = routers.filter(r => (r.frequencyBand || (r.frequency < 4.0 ? '2.4GHz' : '5GHz')) === '5GHz');
+                              
+                              const updated = routers.map((r) => {
+                                const band = r.frequencyBand || (r.frequency < 4.0 ? '2.4GHz' : '5GHz');
+                                let targetCh = r.channel || 6;
+                                if (band === '2.4GHz') {
+                                  const idx24 = list24.findIndex(item => item.id === r.id);
+                                  targetCh = CHANNELS_24[idx24 % CHANNELS_24.length];
+                                } else {
+                                  const idx50 = list50.findIndex(item => item.id === r.id);
+                                  targetCh = CHANNELS_50[idx50 % CHANNELS_50.length];
+                                }
+                                const nFreq = getPhysicsFrequencyValue(band, targetCh);
+                                return {
+                                  ...r,
+                                  channel: targetCh,
+                                  frequency: nFreq
+                                };
+                              });
+
+                              // Sync directly into physics engine
+                              const engine = engineRef.current;
+                              if (engine) {
+                                engine.sources = updated;
+                              }
+                              setRouters(updated);
+                              triggerCanvasRender();
+                            }}
+                            className="bg-blue-600/15 hover:bg-blue-600 hover:text-white border border-blue-500/20 text-blue-400 rounded-lg py-1 px-2.5 text-[10.5px] font-bold flex items-center gap-1 transition select-none"
+                            title="Distribui os canais de forma inteligente para que roteadores adjacentes fiquem em frequências sem overlap."
+                          >
+                            <RefreshCw size={11} className="shrink-0" /> Otimizar Canais
+                          </button>
+                        </div>
+
+                        {/* Collision warning feed */}
+                        {(() => {
+                          const c_issues: string[] = [];
+                          for (let i = 0; i < routers.length; i++) {
+                            for (let j = i + 1; j < routers.length; j++) {
+                              const rA = routers[i];
+                              const rB = routers[j];
+                              if (!rA.enabled || !rB.enabled) continue;
+
+                              const bandA = rA.frequencyBand || (rA.frequency < 4.0 ? '2.4GHz' : '5GHz');
+                              const bandB = rB.frequencyBand || (rB.frequency < 4.0 ? '2.4GHz' : '5GHz');
+                              const chA = rA.channel || (bandA === '2.4GHz' ? 6 : 36);
+                              const chB = rB.channel || (bandB === '2.4GHz' ? 6 : 36);
+
+                              if (bandA === bandB) {
+                                if (chA === chB) {
+                                  c_issues.push(
+                                    `Co-Canal (Ch ${chA}): "${rA.name}" estiverem no mesmo canal (${bandA}).`
+                                  );
+                                } else if (bandA === '2.4GHz' && Math.abs(chA - chB) < 5) {
+                                  c_issues.push(
+                                    `Canal Adjacente (Ch ${chA} e ${chB}): "${rA.name}" e "${rB.name}" estão sobrepostos.`
+                                  );
+                                }
+                              }
+                            }
+                          }
+
+                          if (c_issues.length > 0) {
+                            return (
+                              <div className="bg-rose-950/15 border border-rose-950/40 p-2 rounded-lg space-y-1">
+                                <span className="font-extrabold text-[9px] text-rose-400 flex items-center gap-1 select-none whitespace-nowrap">
+                                  ⛈️ CONFLITO RF DETECTADO:
+                                </span>
+                                <ul className="list-disc list-inside text-[9px] text-rose-300 space-y-0.5 leading-normal">
+                                  {c_issues.map((msg, midx) => (
+                                    <li key={midx} className="whitespace-normal leading-tight">{msg}</li>
+                                  ))}
+                                </ul>
+                                <p className="text-[8.5px] text-zinc-500 leading-normal pt-1.5 mt-1 border-t border-rose-950/30">
+                                  Isso ativa franjas físicas de cancelamento no espaço livre. Clique em <strong>Otimizar Canais</strong> para isolamento.
+                                </p>
+                              </div>
+                            );
+                          } else {
+                            return (
+                              <div className="bg-emerald-950/15 border border-emerald-950/40 p-2 rounded-lg text-emerald-300 text-[9px] flex flex-col gap-0.5 leading-normal">
+                                <span className="font-bold flex items-center gap-1 text-emerald-400 select-none">
+                                  💚 CANAIS OTIMIZADOS E ISOLADOS:
+                                </span>
+                                Roteadores operando em canais perfeitamente distribuídos sem colisão ou sobreposição RF!
+                              </div>
+                            );
+                          }
+                        })()}
                       </div>
                     )}
                   </div>

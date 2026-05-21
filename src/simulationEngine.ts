@@ -761,8 +761,29 @@ export class SimulationEngine {
     ctx.fillText('LIMITE ÚTIL DA SIMULAÇÃO (FDTD BOUNDARY)', 18, 12.5);
     ctx.restore();
 
-    // 3. Draw active routers directly onto the 2D canvas
+    // 3. Draw active routers directly onto the 2D canvas with standard SSIDs and channels info
+    const channelConflicts = new Set<string>();
+    this.sources.forEach(s1 => {
+      if (!s1.enabled) return;
+      this.sources.forEach(s2 => {
+        if (s1.id !== s2.id && s2.enabled) {
+          const band1 = s1.frequencyBand || (s1.frequency < 4.0 ? '2.4GHz' : '5GHz');
+          const band2 = s2.frequencyBand || (s2.frequency < 4.0 ? '2.4GHz' : '5GHz');
+          const ch1 = s1.channel || (band1 === '2.4GHz' ? 6 : 36);
+          const ch2 = s2.channel || (band2 === '2.4GHz' ? 6 : 36);
+          if (band1 === band2 && ch1 === ch2) {
+            channelConflicts.add(s1.id);
+            channelConflicts.add(s2.id);
+          }
+        }
+      });
+    });
+
     this.sources.forEach((src) => {
+      const band = src.frequencyBand || (src.frequency < 4.0 ? '2.4GHz' : '5GHz');
+      const ch = src.channel || (band === '2.4GHz' ? 6 : 36);
+      const hasConflict = channelConflicts.has(src.id);
+
       // Draw light antenna beacon circle around routers
       if (src.enabled) {
         // Draw elegant glowing selection indicator if this router is highlighted or being dragged
@@ -773,6 +794,18 @@ export class SimulationEngine {
           ctx.lineWidth = 0.5;
           ctx.save();
           ctx.setLineDash([2, 1]);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Draw pulsing red loop for co-channel interference
+        if (hasConflict) {
+          ctx.beginPath();
+          ctx.arc(src.x, src.y, 9 + Math.sin(this.time * 0.2) * 2, 0, Math.PI * 2);
+          ctx.strokeStyle = '#ef4444';
+          ctx.lineWidth = 0.5;
+          ctx.save();
+          ctx.setLineDash([1.5, 1.5]);
           ctx.stroke();
           ctx.restore();
         }
@@ -790,6 +823,21 @@ export class SimulationEngine {
         ctx.strokeStyle = '#000000';
         ctx.lineWidth = 0.5;
         ctx.stroke();
+
+        // Draw a clean text badge showing SSID and Channel
+        ctx.save();
+        ctx.fillStyle = hasConflict ? '#fca5a5' : '#e4e4e7';
+        ctx.font = 'bold 3.8px sans-serif';
+        // Shadow effect for text legibility over thermal graphs
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.95)';
+        ctx.shadowBlur = 3.0;
+        ctx.shadowOffsetX = 0.5;
+        ctx.shadowOffsetY = 0.5;
+        
+        const displayName = src.ssids && src.ssids.length > 0 ? src.ssids[0] : src.name;
+        const textLabel = `${displayName} (Ch ${ch})`;
+        ctx.fillText(textLabel, src.x + 5, src.y + 1.2);
+        ctx.restore();
       } else {
         // Disabled router: dark grey icon
         ctx.beginPath();
@@ -799,6 +847,14 @@ export class SimulationEngine {
         ctx.strokeStyle = '#27272a';
         ctx.lineWidth = 0.5;
         ctx.stroke();
+
+        ctx.save();
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '3.5px sans-serif';
+        ctx.shadowColor = 'rgba(0,0,0,0.8)';
+        ctx.shadowBlur = 2.0;
+        ctx.fillText(`${src.name} (Ch ${ch} - OFF)`, src.x + 5, src.y + 1.2);
+        ctx.restore();
       }
     });
 
