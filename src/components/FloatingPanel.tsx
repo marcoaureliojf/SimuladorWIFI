@@ -133,7 +133,8 @@ export default function FloatingPanel({
     };
   }, [isDragging]);
 
-  const handleHeaderClick = () => {
+  const handleHeaderClick = (e: React.MouseEvent) => {
+    e.stopPropagation();
     onFocus(id);
   };
 
@@ -143,6 +144,15 @@ export default function FloatingPanel({
     <div
       ref={panelRef}
       onClick={handleHeaderClick}
+      onMouseDown={(e) => {
+        e.stopPropagation();
+      }}
+      onTouchStart={(e) => {
+        e.stopPropagation();
+      }}
+      onWheel={(e) => {
+        e.stopPropagation();
+      }}
       style={{
         position: 'absolute',
         left: `${position.x}px`,
@@ -150,7 +160,9 @@ export default function FloatingPanel({
         width: `${width}px`,
         zIndex: zIndex,
       }}
-      className="bg-[#0f172a]/90 backdrop-blur-md rounded-lg border border-slate-700 shadow-2xl flex flex-col overflow-hidden text-slate-100 transition-all duration-300 pointer-events-auto hover:shadow-blue-950/30 max-h-[85vh]"
+      className={`bg-[#0f172a]/90 backdrop-blur-md rounded-lg border border-slate-700 shadow-2xl flex flex-col overflow-hidden text-slate-100 select-text pointer-events-auto hover:shadow-blue-950/30 max-h-[85vh] ${
+        isDragging ? '' : 'transition-colors duration-300'
+      }`}
     >
       {/* Panel Header */}
       <div

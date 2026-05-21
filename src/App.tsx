@@ -512,7 +512,7 @@ export default function App() {
       engine.eraseCircle(end.x, end.y, 6);
     } else if (selectedTool === 'source') {
       // Add a fresh router beacon at selection
-      const newRouterId = `wifi_${Date.now()}`;
+      const newRouterId = `wifi_${Date.now()}_${Math.floor(Math.random() * 1000000)}`;
       const colorIndex = routers.length % routerColors.length;
       const band = initialRouterFreq < 4.0 ? '2.4GHz' : '5GHz';
       // Pick a channel sequentially to avoid instant conflict
