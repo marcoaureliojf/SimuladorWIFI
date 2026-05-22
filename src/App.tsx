@@ -26,6 +26,7 @@ import {
   Cpu, 
   Move,
   Trophy,
+  Sparkles,
   X
 } from 'lucide-react';
 
@@ -82,6 +83,7 @@ export default function App() {
   const [initialRouterPower, setInitialRouterPower] = useState<number>(1.2);
   const [initialRouterFreq, setInitialRouterFreq] = useState<number>(5.0); // 5.0 GHz scale multiplier
   const [loadingFile, setLoadingFile] = useState<boolean>(false);
+  const [customFloorplanName, setCustomFloorplanName] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   // Active Simulation states
@@ -142,6 +144,13 @@ export default function App() {
   // Report Modal, Toast states & Export/Import handlers
   const [showReportModal, setShowReportModal] = useState<boolean>(false);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(null);
+
+  // Suggested router position tracking
+  const [suggestedPos, setSuggestedPos] = useState<{ x: number; y: number; score: number } | null>(null);
+
+  // Captured wave and heatmap canvas images for report inclusion
+  const [reportWavesCapture, setReportWavesCapture] = useState<string | null>(null);
+  const [reportHeatmapCapture, setReportHeatmapCapture] = useState<string | null>(null);
 
   useEffect(() => {
     if (toast) {
@@ -294,6 +303,129 @@ export default function App() {
       triggerCanvasRender();
     }
   }, [viewState, resetCounter]);
+
+  // Generate off-screen captures of both wave and heatmap modes for report inclusion
+  const generateReportCaptures = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+
+    // Create custom off-screen capturing canvas
+    const tempCanvas = document.createElement('canvas');
+    tempCanvas.width = 400; // grid width scaled for crisp report PDF images
+    tempCanvas.height = 260; // grid height scaled
+    const tempCtx = tempCanvas.getContext('2d');
+    if (!tempCtx) return;
+
+    // 1. Force capture in waves mode
+    engine.renderToCanvas(
+      tempCtx,
+      'waves',
+      'pointer',
+      false,
+      null,
+      null,
+      'concrete',
+      selectedRouterId
+    );
+    setReportWavesCapture(tempCanvas.toDataURL('image/png'));
+
+    // 2. Force capture in heatmap mode
+    engine.renderToCanvas(
+      tempCtx,
+      'heatmap',
+      'pointer',
+      false,
+      null,
+      null,
+      'concrete',
+      selectedRouterId
+    );
+    setReportHeatmapCapture(tempCanvas.toDataURL('image/png'));
+  };
+
+  // Run automatically when report modal triggers
+  useEffect(() => {
+    if (showReportModal) {
+      generateReportCaptures();
+    }
+  }, [showReportModal, selectedRouterId, routers]);
+
+  // Solver algorithm: Place suggested best position
+  const handleSuggestBestRouterLocation = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+
+    const res = engine.findBestRouterPosition();
+    if (res) {
+      engine.suggestedRouterPos = res;
+      setSuggestedPos(res);
+      triggerCanvasRender();
+
+      setToast({
+        message: `💡 Ponto ideal Wi-Fi sugerido em (${res.x}, ${res.y})! Veja o indicador verde pulsante no mapa.`,
+        type: 'success'
+      });
+    } else {
+      setToast({
+        message: "❌ Não foi possível sugerir um ponto. Certifique-se de que a planta tem áreas livres de obstáculos (ar).",
+        type: 'error'
+      });
+    }
+  };
+
+  // Apply suggested router coordinate
+  const handleApplySuggestion = () => {
+    if (!suggestedPos) return;
+
+    if (routers.length === 0) {
+      // Create new principal router source
+      const initialBand = initialRouterFreq < 4.0 ? '2.4GHz' : '5GHz';
+      const initialChannel = initialBand === '2.4GHz' ? 6 : 36;
+      const newRouter: RouterSource = {
+        id: `router_${Date.now()}`,
+        name: 'Roteador Principal Recom.',
+        x: suggestedPos.x,
+        y: suggestedPos.y,
+        enabled: true,
+        power: initialRouterPower,
+        frequency: getPhysicsFrequencyValue(initialBand, initialChannel),
+        color: routerColors[0],
+        phaseOffset: 0,
+        frequencyBand: initialBand,
+        channel: initialChannel,
+        ssids: [`WiFi_Sala_Ideal_5G`]
+      };
+      setRouters([newRouter]);
+      setSelectedRouterId(newRouter.id);
+    } else {
+      // Find currently selected or the first router and shift to best spot
+      const targetId = selectedRouterId || routers[0].id;
+      setRouters(prev => prev.map(r => r.id === targetId ? { ...r, x: suggestedPos.x, y: suggestedPos.y } : r));
+    }
+
+    // Dismiss suggestion overlays smoothly
+    const engine = engineRef.current;
+    if (engine) {
+      engine.suggestedRouterPos = null;
+    }
+    setSuggestedPos(null);
+    triggerCanvasRender();
+
+    setToast({
+      message: "⚡ Roteador posicionado com sucesso no ponto ótimo de propagação!",
+      type: "success"
+    });
+  };
+
+  // Dismiss suggestion
+  const handleClearSuggestion = () => {
+    const engine = engineRef.current;
+    if (engine) {
+      engine.suggestedRouterPos = null;
+    }
+    setSuggestedPos(null);
+    triggerCanvasRender();
+  };
 
   // Launch the simulation from setup
   const handleLaunchSimulation = () => {
@@ -494,6 +626,7 @@ export default function App() {
 
     setLoadingFile(true);
     setUploadError(null);
+    setCustomFloorplanName(file.name);
 
     const reader = new FileReader();
     reader.onload = (event) => {
@@ -970,40 +1103,49 @@ export default function App() {
                   </div>
                   <span className="text-[10px] bg-blue-950/40 text-blue-400 px-2 py-0.5 rounded self-start border border-blue-800/40 font-mono">200 x 130 Nodes</span>
                 </button>
-              </div>
 
-              {/* Upload Floor Plan Option */}
-              <div className="mt-auto border-t border-slate-800/80 pt-5">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-semibold text-slate-300">Ou use sua própria imagem de planta baixa:</span>
-                  <HelpCircle size={14} className="text-slate-500 hover:text-slate-300 cursor-pointer" title="Seu arquivo é lido e pixels coloridos são convertidos em Wood, Glass, Brick, e Concrete." />
-                </div>
-                
-                <label className="flex flex-col items-center justify-center border border-dashed border-slate-700 hover:border-blue-600 bg-slate-950/50 hover:bg-slate-950/80 rounded-xl p-4 cursor-pointer transition relative group">
+                {/* Preset Option E: Upload Your Floor plan directly in the grid! */}
+                <div 
+                  className={`col-span-1 sm:col-span-2 border border-dashed hover:border-blue-500 bg-slate-950/25 hover:bg-slate-950/45 rounded-xl p-4 transition-all flex items-center justify-between cursor-pointer relative group min-h-[72px] ${
+                    selectedPreset === 'empty' && customFloorplanName
+                      ? 'border-blue-600 bg-blue-950/20'
+                      : 'border-slate-800'
+                  }`}
+                >
                   <input 
                     type="file" 
                     accept="image/*" 
                     onChange={handleFileUpload} 
-                    className="hidden" 
+                    className="absolute inset-0 opacity-0 cursor-pointer z-10" 
                   />
-                  {loadingFile ? (
-                    <div className="flex items-center gap-2 font-medium text-xs text-blue-400">
-                      <RefreshCw size={14} className="animate-spin" />
-                      Analisando planta baixa...
+                  <div className="flex items-center gap-3.5 select-none">
+                    <div className="p-2.5 bg-blue-950/60 border border-blue-900/50 rounded-lg group-hover:scale-105 transition-all">
+                      <Upload size={18} className="text-blue-400 group-hover:text-blue-300" />
                     </div>
-                  ) : (
-                    <div className="flex items-center gap-3">
-                      <Upload size={16} className="text-slate-400 group-hover:text-blue-400 transition" />
-                      <div className="text-left">
-                        <span className="text-xs font-semibold block text-slate-300 group-hover:text-white transition">Escolher imagem de planta</span>
-                        <span className="text-[10px] text-slate-500 block">Conversão automática de cor-para-material</span>
-                      </div>
+                    <div>
+                      <span className="font-bold text-sm block text-white">Carregar Planta Baixa Personalizada (JPG/PNG/SVG)</span>
+                      <span className="text-xs text-slate-400 mt-0.5 block leading-tight">
+                        {customFloorplanName 
+                          ? `Planta ativa: ${customFloorplanName}` 
+                          : 'Carregue uma imagem para calibração de canais e barreiras físicas.'}
+                      </span>
                     </div>
+                  </div>
+                  {customFloorplanName && (
+                    <span className="text-[10px] bg-emerald-950/60 border border-emerald-900 text-emerald-400 px-2 py-0.5 rounded-full font-mono font-bold select-none z-20">
+                      Planta Ativa
+                    </span>
                   )}
-                </label>
-                
-                {/* Guide colors in wizard */}
-                <div className="grid grid-cols-4 gap-2 mt-4 bg-slate-950/60 p-2.5 rounded-lg border border-slate-900/60 text-[10px]">
+                </div>
+              </div>
+
+              {/* Guide colors in wizard */}
+              <div className="mt-auto border-t border-slate-800/80 pt-5">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs font-semibold text-slate-300">Esquema de cores dos materiais da planta:</span>
+                  <HelpCircle size={14} className="text-slate-500 hover:text-slate-300 cursor-pointer" title="Seu arquivo é lido e pixels coloridos são convertidos em Wood, Glass, Brick, e Concrete." />
+                </div>
+                <div className="grid grid-cols-4 gap-2 mt-2 bg-slate-950/60 p-2.5 rounded-lg border border-slate-900/60 text-[10px]">
                   <div className="flex items-center gap-1.5"><span className="w-2 h-2 rounded bg-red-500 shrink-0 inline-block"></span><span className="text-slate-400">Vermelho: Madeira</span></div>
                   <div className="flex items-center gap-1.5"><span className="w-2 h-2 rounded bg-green-500 shrink-0 inline-block"></span><span className="text-slate-400">Verde: Vidro</span></div>
                   <div className="flex items-center gap-1.5"><span className="w-2 h-2 rounded bg-blue-500 shrink-0 inline-block"></span><span className="text-slate-400">Azul: Tijolo</span></div>
@@ -1821,14 +1963,51 @@ export default function App() {
                 {panel.id === 'routers' && (
                   <div className="space-y-4">
                     {/* Add router shortcut helper */}
-                    <div className="flex gap-1">
+                    <div className="flex gap-2">
                       <button
                         onClick={handleAddRouterHot}
-                        className="w-full py-1.5 px-3 border border-dashed border-blue-850 bg-blue-950/20 hover:bg-blue-950/40 hover:border-blue-500 rounded-lg text-xs font-bold text-blue-400 flex items-center justify-center gap-1.5 transition select-none"
+                        className="flex-1 py-1.5 px-3 border border-dashed border-blue-800/80 bg-blue-950/20 hover:bg-blue-950/40 hover:border-blue-500 rounded-lg text-[11px] font-bold text-blue-400 flex items-center justify-center gap-1 transition select-none"
+                        title="Adicionar um novo roteador na tela"
                       >
-                        <Plus size={14} /> Colocar Novo Roteador
+                        <Plus size={13} /> Novo Roteador
+                      </button>
+                      <button
+                        onClick={handleSuggestBestRouterLocation}
+                        className="flex-1 py-1.5 px-3 bg-emerald-950/30 hover:bg-emerald-950/60 border border-emerald-900/80 text-emerald-400 hover:text-emerald-300 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition select-none"
+                        title="Calcular o melhor ponto estratégico para cobrir esta planta"
+                      >
+                        <Sparkles size={13} className="animate-pulse shrink-0" /> Sugerir Ponto Ideal
                       </button>
                     </div>
+
+                    {suggestedPos && (
+                      <div className="bg-emerald-950/20 border border-emerald-900/60 p-2.5 rounded-xl space-y-1.5 animate-fade-in text-xs">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-1.5 text-emerald-400 font-bold">
+                            <Sparkles size={13} className="animate-pulse" />
+                            <span>Ponto Ideal Wi-Fi</span>
+                          </div>
+                          <span className="text-[9px] font-mono bg-emerald-950 text-emerald-500 px-1.5 rounded border border-emerald-900">X: {suggestedPos.x} Y: {suggestedPos.y}</span>
+                        </div>
+                        <p className="text-[10px] text-zinc-400 leading-snug">
+                          Marcador verde pulsante desenhado no mapa! Posição ótima encontrada para vencer os obstáculos de concreto e brick.
+                        </p>
+                        <div className="flex gap-2 pt-0.5">
+                          <button
+                            onClick={handleApplySuggestion}
+                            className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-1 px-2.5 rounded text-[9px] uppercase tracking-wider transition"
+                          >
+                            Posicionar Roteador Aqui
+                          </button>
+                          <button
+                            onClick={handleClearSuggestion}
+                            className="bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-medium py-1 px-2.5 rounded text-[9px] transition"
+                          >
+                            Ocultar
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {routers.length === 0 ? (
                       <p className="text-zinc-500 text-xs text-center p-3 italic bg-zinc-950/40 rounded-lg border border-zinc-900">Nenhum roteador ativo. Use a ferramenta "+ Wifi" ou adicione um acima para propagar sinais.</p>
@@ -2543,6 +2722,47 @@ export default function App() {
                       )}
                     </tbody>
                   </table>
+                </div>
+              </div>
+
+              {/* SECTION: CAPTURAS VISUAIS DE SINAL */}
+              <div className="space-y-4 pt-1 mb-2">
+                <h2 className="text-sm font-bold text-white uppercase tracking-wider border-l-2 border-amber-500 pl-2 print:text-black print:border-neutral-800">
+                  Visualização Físico-Estática do Sinal
+                </h2>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="bg-slate-950/40 p-3 rounded-xl border border-slate-800 print:border-neutral-300 print:bg-neutral-50 flex flex-col items-center">
+                    <span className="text-slate-400 font-semibold mb-2 block self-start text-[11px] print:text-neutral-800">
+                      Espectro de Freqüências (Visualização de Ondas em Tempo Real)
+                    </span>
+                    {reportWavesCapture ? (
+                      <img 
+                        src={reportWavesCapture} 
+                        alt="Espectro do Campo de Ondas" 
+                        className="rounded-lg shadow border border-slate-800 print:border-neutral-300 max-w-full h-auto object-contain max-h-[180px]"
+                      />
+                    ) : (
+                      <div className="h-28 flex items-center justify-center text-xs text-slate-500 italic">
+                        Nenhuma captura filtrada disponível
+                      </div>
+                    )}
+                  </div>
+                  <div className="bg-slate-950/40 p-3 rounded-xl border border-slate-800 print:border-neutral-300 print:bg-neutral-50 flex flex-col items-center">
+                    <span className="text-slate-400 font-semibold mb-2 block self-start text-[11px] print:text-neutral-800">
+                      Mapa de Calor RSSI Coletado (Distribuição Estática de Cobertura)
+                    </span>
+                    {reportHeatmapCapture ? (
+                      <img 
+                        src={reportHeatmapCapture} 
+                        alt="Mapa Térmico de Cobertura" 
+                        className="rounded-lg shadow border border-slate-800 print:border-neutral-300 max-w-full h-auto object-contain max-h-[180px]"
+                      />
+                    ) : (
+                      <div className="h-28 flex items-center justify-center text-xs text-slate-500 italic">
+                        Nenhuma distribuição de calor disponível
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
 

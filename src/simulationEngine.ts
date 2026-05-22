@@ -23,6 +23,7 @@ export class SimulationEngine {
   public sources: RouterSource[] = [];
   public time = 0;
   public dbThreshold = -65; // dB threshold for determining dead-zone vs coverage
+  public suggestedRouterPos: { x: number; y: number; score: number } | null = null;
   private boundaryPadding = 15; // Absorbing Boundary Layer thickness
 
   constructor(width = 200, height = 130) {
@@ -1093,5 +1094,116 @@ export class SimulationEngine {
       }
       ctx.restore();
     }
+
+    // 5. Render Suggested Router Position overlay if set
+    if (this.suggestedRouterPos) {
+      const sp = this.suggestedRouterPos;
+      const pulse = Math.sin(this.time * 0.1) * 1.5;
+      const radius1 = 6 + pulse;
+      const radius2 = 12 + Math.sin(this.time * 0.1 + Math.PI/2) * 2.5;
+
+      ctx.save();
+      
+      // Draw outer indicator ring
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, radius2, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(16, 185, 129, 0.35)';
+      ctx.lineWidth = 0.5;
+      ctx.stroke();
+
+      // Draw inner glowing ring
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, radius1, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(16, 185, 129, 0.85)';
+      ctx.lineWidth = 0.75;
+      ctx.stroke();
+
+      // Draw center core anchor
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, 1.8, 0, Math.PI * 2);
+      ctx.fillStyle = '#10b981';
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 0.5;
+      ctx.stroke();
+
+      // Text Badge
+      ctx.fillStyle = '#10b981';
+      ctx.font = 'bold 3.8px sans-serif';
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.95)';
+      ctx.shadowBlur = 3.0;
+      ctx.fillText('💡 Ponto Ideal Wi-Fi', sp.x + 5, sp.y + 1.2);
+      
+      ctx.restore();
+    }
+  }
+
+  // Suggest the absolute best location to place a router based on maximum coverage of air cells.
+  public findBestRouterPosition(): { x: number; y: number; score: number } | null {
+    const w = this.width;
+    const h = this.height;
+    const scale = this.gridScale / w;
+
+    // Sample targets (for calculating satisfaction) - let's sample every 4 cells
+    const targets: { x: number; y: number }[] = [];
+    for (let y = 2; y < h - 2; y += 4) {
+      for (let x = 2; x < w - 2; x += 4) {
+        if (this.obstacle[y * w + x] === this.airCode) {
+          targets.push({ x, y });
+        }
+      }
+    }
+
+    if (targets.length === 0) return null;
+
+    // Sample potential router candidates - let's sample every 6 cells
+    const candidates: { x: number; y: number }[] = [];
+    for (let y = 4; y < h - 4; y += 6) {
+      for (let x = 4; x < w - 4; x += 6) {
+        if (this.obstacle[y * w + x] === this.airCode) {
+          candidates.push({ x, y });
+        }
+      }
+    }
+
+    if (candidates.length === 0) return null;
+
+    let bestX = Math.floor(w / 2);
+    let bestY = Math.floor(h / 2);
+    let bestScore = -Infinity;
+
+    // We can evaluate each candidate
+    for (const c of candidates) {
+      let score = 0;
+      let coveredCount = 0;
+      
+      for (const t of targets) {
+        const dx = t.x - c.x;
+        const dy = t.y - c.y;
+        const distCells = Math.sqrt(dx * dx + dy * dy);
+        const distance = Math.max(0.5, distCells * scale);
+
+        // Representative indoor model propagation loss (5GHz)
+        const pathLoss = 54.0 + 24.0 * Math.log10(distance);
+        const wallAttenuation = this.calculateRayWallAttenuation(c.x, c.y, t.x, t.y, 5.18);
+        const rssi = 30.0 - pathLoss - wallAttenuation;
+
+        if (rssi >= -65) {
+          coveredCount++;
+        }
+        score += rssi;
+      }
+
+      const coverageRatio = coveredCount / targets.length;
+      const finalScore = coverageRatio * 10000 + (score / targets.length);
+
+      if (finalScore > bestScore) {
+        bestScore = finalScore;
+        bestX = c.x;
+        bestY = c.y;
+      }
+    }
+
+    return { x: bestX, y: bestY, score: bestScore };
   }
 }
