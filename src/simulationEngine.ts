@@ -159,14 +159,54 @@ export class SimulationEngine {
 
     // 2. Drive the active Wifi sources (routers) with sinusoidal signal
     const frequencyFactor = 0.16; // constant for scaling UI frequencies
+    
+    // Detect channel conflicts for co-channel interference simulation
+    const channelConflicts = new Set<string>();
+    this.sources.forEach(s1 => {
+      if (!s1.enabled) return;
+      this.sources.forEach(s2 => {
+        if (s1.id !== s2.id && s2.enabled) {
+          const band1 = s1.frequencyBand || (s1.frequency < 4.0 ? '2.4GHz' : '5GHz');
+          const band2 = s2.frequencyBand || (s2.frequency < 4.0 ? '2.4GHz' : '5GHz');
+          const ch1 = s1.channel || (band1 === '2.4GHz' ? 6 : 36);
+          const ch2 = s2.channel || (band2 === '2.4GHz' ? 6 : 36);
+          if (band1 === band2 && ch1 === ch2) {
+            channelConflicts.add(s1.id);
+            channelConflicts.add(s2.id);
+          }
+        }
+      });
+    });
+
     this.sources.forEach(src => {
       if (!src.enabled) return;
       const idx = src.y * w + src.x;
       if (idx >= 0 && idx < w * h) {
         // Source function: A * sin(omega * t + phase)
-        // Frequencies of 2.4 / 5 / 6 GHz map to higher omega frequencies
         const omega = src.frequency * frequencyFactor;
-        const waveValue = src.power * Math.sin(omega * this.time + src.phaseOffset);
+        
+        let ampFactor = 1.0;
+        let phaseShift = 0;
+        
+        const hasConflict = channelConflicts.has(src.id);
+        if (hasConflict) {
+          // WiFi CSMA/CA contention simulation:
+          // Under same-channel conflicts, routers compete for transmission time, causing
+          // randomized active transmission, brief retries, and rapid physical beating.
+          const numericId = parseInt(src.id.replace(/\D/g, '') || '0') % 10;
+          const slowContentionPulse = Math.sin(this.time * 0.015 + numericId * 2.0);
+          
+          if (slowContentionPulse < -0.1) {
+            // BACKOFF contention state: quiet waiting or brief retry probe
+            ampFactor = 0.12 + Math.random() * 0.08;
+          } else {
+            // COLLISION/TRANSMISSION state: high noise and rapid phase beating
+            ampFactor = 0.85 + Math.random() * 0.25;
+            phaseShift = Math.sin(this.time * 0.1) * 0.5;
+          }
+        }
+
+        const waveValue = (src.power * ampFactor) * Math.sin(omega * this.time + src.phaseOffset + phaseShift);
         
         // Soft-source injection: we append/limit values to allow reflections to pass through naturally,
         // matching real physical antennas instead of treating them like metal reflectors/hard obstacles.

@@ -1257,6 +1257,265 @@ export default function App() {
                 }}
               />
 
+              {/* FLOATING SIGNAL ANALYZER & INTERFERENCE TOOLTIP */}
+              {hoverInfo && (() => {
+                const activeRouters = routers.filter(r => r.enabled);
+                
+                if (activeRouters.length === 0) {
+                  return (
+                    <div
+                      style={{
+                        position: 'absolute',
+                        left: `${hoverInfo.x * 4}px`,
+                        top: `${hoverInfo.y * 4}px`,
+                        transform: hoverInfo.x > 140 ? 'translate(-104%, -50%)' : 'translate(12px, -50%)',
+                        zIndex: 50,
+                      }}
+                      className="bg-zinc-950/95 border border-zinc-800/60 backdrop-blur-md rounded-xl p-3 shadow-2xl text-[10px] text-zinc-400 w-72 pointer-events-none select-none flex flex-col gap-1.5"
+                    >
+                      <div className="flex justify-between items-center border-b border-zinc-900 pb-1.5">
+                        <span className="font-bold text-zinc-200">Analisador de Canal</span>
+                        <span className="font-mono text-[8.5px] text-zinc-500">X:{((hoverInfo.x * gridScale) / 200).toFixed(1)}m, Y:{((hoverInfo.y * gridScale) / 200).toFixed(1)}m</span>
+                      </div>
+                      <p className="text-zinc-500 italic text-[9px]">Nenhum roteador Wi-Fi ativado para análise de sinal e canal.</p>
+                    </div>
+                  );
+                }
+
+                const calculateRssiAt = (hx: number, hy: number, router: RouterSource) => {
+                  const scale = gridScale / 200;
+                  const dx = (router.x - hx) * scale;
+                  const dy = (router.y - hy) * scale;
+                  const distance = Math.max(0.6, Math.sqrt(dx * dx + dy * dy));
+
+                  // Uses an indoor Log-distance path loss model synced to standard home dimensions
+                  const is5G = router.frequencyBand === '5GHz';
+                  const baseLoss = is5G ? 38 : 33;
+                  const pathLossExponent = 2.4;
+                  const pathLoss = baseLoss + 10 * pathLossExponent * Math.log10(distance);
+                  const txPowerDb = 10 * Math.log10(Math.max(0.1, router.power)) + 14;
+
+                  let wallAttenuation = 0;
+                  const engine = engineRef.current;
+                  if (engine) {
+                    const steps = Math.max(Math.abs(router.x - hx), Math.abs(router.y - hy));
+                    const visited = new Set<number>();
+                    for (let i = 0; i <= steps; i++) {
+                      const t = steps === 0 ? 0 : i / steps;
+                      const px = Math.round(router.x + (hx - router.x) * t);
+                      const py = Math.round(router.y + (hy - router.y) * t);
+                      const idx = py * 200 + px;
+                      if (idx >= 0 && idx < 200 * 130) {
+                        if (visited.has(idx)) continue;
+                        visited.add(idx);
+                        const code = engine.obstacle[idx];
+                        if (code !== 0) {
+                          if (code === 1) wallAttenuation += 4.0;
+                          else if (code === 2) wallAttenuation += 2.0;
+                          else if (code === 3) wallAttenuation += 9.0;
+                          else if (code === 4) wallAttenuation += 16.0;
+                        }
+                      }
+                    }
+                  }
+
+                  const rssi = txPowerDb - pathLoss - wallAttenuation;
+                  return Math.max(-95, Math.min(-30, rssi));
+                };
+
+                // Generate estimated raw signal values inside local RF spectrum range
+                const estimatedSignals = activeRouters.map(r => {
+                  const estRssi = calculateRssiAt(hoverInfo.x, hoverInfo.y, r);
+                  return { router: r, estRssi };
+                });
+
+                // Sort descending to establish which router is physically dominant at this exact point
+                estimatedSignals.sort((a, b) => b.estRssi - a.estRssi);
+
+                // Anchor the absolute signal strength of the dominant router to the real physical FDTD solver
+                // This ensures perfect visual-simulation sync with no math mismatch under open spaces!
+                const primaryEst = estimatedSignals[0].estRssi;
+                const routerSignals = estimatedSignals.map((sig, sidx) => {
+                  let rssi = hoverInfo.db; // Strongest router matches physical solver perfectly
+                  if (sidx > 0) {
+                    // Other routers scale proportionally based on difference in estimated path loss from primary
+                    const diff = sig.estRssi - primaryEst;
+                    rssi = Math.max(-95, Math.min(-30, hoverInfo.db + diff));
+                  }
+                  return {
+                    router: sig.router,
+                    rssi: Math.round(rssi)
+                  };
+                });
+
+                const mainSignal = routerSignals[0];
+                const mainBand = mainSignal.router.frequencyBand || (mainSignal.router.frequency < 4.0 ? '2.4GHz' : '5GHz');
+                const mainCh = mainSignal.router.channel || (mainBand === '2.4GHz' ? 6 : 36);
+
+                const P_S = Math.pow(10, mainSignal.rssi / 10);
+
+                let p_co = 0;
+                let p_adj = 0;
+                let coChannelCount = 0;
+                let adjChannelCount = 0;
+
+                routerSignals.slice(1).forEach(sig => {
+                  const b = sig.router.frequencyBand || (sig.router.frequency < 4.0 ? '2.4GHz' : '5GHz');
+                  const ch = sig.router.channel || (b === '2.4GHz' ? 6 : 36);
+
+                  if (b === mainBand) {
+                    if (ch === mainCh) {
+                      p_co += Math.pow(10, sig.rssi / 10);
+                      coChannelCount++;
+                    } else if (mainBand === '2.4GHz' && Math.abs(ch - mainCh) < 5) {
+                      const overlapFactor = 1.0 - Math.abs(ch - mainCh) / 5;
+                      p_adj += Math.pow(10, sig.rssi / 10) * overlapFactor;
+                      adjChannelCount++;
+                    }
+                  }
+                });
+
+                const P_N = Math.pow(10, -95 / 10);
+                const totalInterferencePlusNoise = p_co + p_adj + P_N;
+                const sinrRatio = P_S / totalInterferencePlusNoise;
+                const sinr = 10 * Math.log10(sinrRatio);
+
+                const rssiFactor = Math.max(0.0, Math.min(1.0, (mainSignal.rssi - (-85)) / 55));
+                
+                let qualityMultiplier = 1.0;
+                if (sinr >= 25) qualityMultiplier = 1.0;
+                else if (sinr >= 12) qualityMultiplier = 0.4 + (sinr - 12) * (0.6 / 13);
+                else if (sinr >= 0) qualityMultiplier = 0.05 + sinr * (0.35 / 12);
+                else qualityMultiplier = 0.02;
+
+                const activeSharingCount = routerSignals.slice(1).filter(sig => {
+                  const b = sig.router.frequencyBand || (sig.router.frequency < 4.0 ? '2.4GHz' : '5GHz');
+                  const ch = sig.router.channel || (b === '2.4GHz' ? 6 : 36);
+                  return b === mainBand && ch === mainCh && sig.rssi >= -82;
+                }).length;
+
+                const airtimeMultiplier = 1 / (1 + activeSharingCount);
+                const efficiencyPercent = Math.round(rssiFactor * qualityMultiplier * airtimeMultiplier * 100);
+                const theoreticalMax = mainBand === '2.4GHz' ? 300 : 866;
+                const speedMbps = Math.round((efficiencyPercent / 100) * theoreticalMax);
+                const collisionRate = Math.round((1.0 - qualityMultiplier) * 100);
+
+                let rssiLabel = 'Excelente';
+                let rssiColor = 'text-emerald-400';
+                if (mainSignal.rssi < -80) { rssiLabel = 'Muito Fraco'; rssiColor = 'text-rose-500'; }
+                else if (mainSignal.rssi < -70) { rssiLabel = 'Regular / Ruim'; rssiColor = 'text-amber-500'; }
+                else if (mainSignal.rssi < -55) { rssiLabel = 'Bom / Confiável'; rssiColor = 'text-green-400'; }
+
+                let sinrLabel = 'Canal Limpo';
+                let sinrColor = 'text-emerald-400';
+                if (sinr < 5) { sinrLabel = 'Crítico / Congestionado'; sinrColor = 'text-rose-400 font-bold'; }
+                else if (sinr < 15) { sinrLabel = 'Moderado / Ruído'; sinrColor = 'text-amber-400'; }
+                else if (sinr < 25) { sinrLabel = 'Bom'; sinrColor = 'text-green-400'; }
+
+                return (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      left: `${hoverInfo.x * 4}px`,
+                      top: `${hoverInfo.y * 4}px`,
+                      transform: hoverInfo.x > 140 ? 'translate(-104%, -50%)' : 'translate(12px, -50%)',
+                      zIndex: 50,
+                    }}
+                    className="bg-zinc-950/95 border border-zinc-805/80 backdrop-blur-md rounded-xl p-3 shadow-2xl text-[10px] text-zinc-300 w-72 pointer-events-none select-none flex flex-col gap-2.5"
+                  >
+                    <div className="flex justify-between items-start border-b border-zinc-900 pb-2">
+                      <div className="flex flex-col">
+                        <span className="font-bold text-zinc-100 flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse shrink-0" />
+                          Analisador de Sinal & Canal
+                        </span>
+                        <span className="text-[8.5px] text-zinc-500 font-mono mt-0.5 truncate max-w-[170px]">
+                          Célula vinculada a: {mainSignal.router.name}
+                        </span>
+                      </div>
+                      <span className="font-mono text-[8.5px] text-zinc-500 bg-zinc-900 px-1.5 py-0.5 rounded leading-none">
+                        {((hoverInfo.x * gridScale) / 200).toFixed(1)}m, {((hoverInfo.y * gridScale) / 200).toFixed(1)}m
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="bg-zinc-900/40 p-2 rounded-lg border border-zinc-900/60">
+                        <span className="block text-[8px] text-zinc-500 font-mono tracking-wider uppercase font-semibold">Sinal (RSSI)</span>
+                        <strong className={`block text-xs mt-0.5 font-bold ${rssiColor}`}>{mainSignal.rssi} dBm</strong>
+                        <span className="block text-[7.5px] text-zinc-500 mt-0.5">{rssiLabel}</span>
+                      </div>
+
+                      <div className="bg-zinc-900/40 p-2 rounded-lg border border-zinc-900/60">
+                        <span className="block text-[8px] text-zinc-500 font-mono tracking-wider uppercase font-semibold">Frequência / Canal</span>
+                        <strong className="block text-xs mt-0.5 font-bold text-blue-400">{mainBand}</strong>
+                        <span className="block text-[7.5px] text-zinc-500 mt-0.5">Canal {mainCh}</span>
+                      </div>
+                    </div>
+
+                    <div className="bg-zinc-900/20 p-2 rounded-lg border border-zinc-900/40 space-y-1.5">
+                      <div className="flex justify-between items-center text-[8.5px]">
+                        <span className="text-zinc-500 font-mono uppercase font-semibold">Relação Sinal-Ruído (SINR)</span>
+                        <strong className={`font-mono ${sinr < 10 ? 'text-rose-400' : sinr < 22 ? 'text-amber-400' : 'text-emerald-400'}`}>
+                          {sinr.toFixed(1)} dB
+                        </strong>
+                      </div>
+                      <div className="text-[8px] text-zinc-400 leading-normal">
+                        Status do Espectro: <strong className={sinrColor}>{sinrLabel}</strong>
+                      </div>
+                      
+                      {(coChannelCount > 0 || adjChannelCount > 0) ? (
+                        <div className="text-[7.5px] bg-rose-950/15 border border-rose-950/20 p-1.5 rounded text-rose-300 leading-tight space-y-0.5">
+                          {coChannelCount > 0 && (
+                            <p>⛈️ <strong>{coChannelCount} interferidor(es) co-canal</strong> ativo(s) neste canal!</p>
+                          )}
+                          {adjChannelCount > 0 && (
+                            <p>⚠️ <strong>{adjChannelCount} rede(s) adjacente(s)</strong> gerando colisão!</p>
+                          )}
+                          <p className="text-zinc-500 font-medium italic mt-0.5">Isto causa perda de pacotes e jitter (batimento oscilante).</p>
+                        </div>
+                      ) : (
+                        <div className="text-[8px] text-emerald-400/80 flex items-center gap-1">
+                          ✨ Canal de frequência perfeitamente limpo e isolado!
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="bg-zinc-900/40 p-2 rounded-lg border border-zinc-900/60 space-y-1.5">
+                      <div className="flex justify-between text-[8px] font-mono tracking-wider uppercase text-zinc-500 font-semibold">
+                        <span>Velocidade Útil Estimada</span>
+                        <span className="text-zinc-300 font-bold">{speedMbps} Mbps / {theoreticalMax} Mbps</span>
+                      </div>
+
+                      <div className="h-1.5 bg-zinc-900 rounded-full overflow-hidden flex">
+                        <div 
+                          className={`h-full rounded-full transition-all duration-300 ${
+                            efficiencyPercent > 70 
+                              ? 'bg-emerald-500' 
+                              : efficiencyPercent > 35 
+                                ? 'bg-amber-500' 
+                                : 'bg-rose-500 shadow-[0_0_8px_rgba(239,68,68,0.5)]'
+                          }`}
+                          style={{ width: `${efficiencyPercent}%` }}
+                        />
+                      </div>
+
+                      <div className="flex justify-between text-[7.5px] text-zinc-500 leading-none">
+                        <span>Eficiência: <strong>{efficiencyPercent}%</strong></span>
+                        <span>Colisões / Retransmissões: <strong className={collisionRate > 40 ? 'text-rose-400 font-bold' : ''}>{collisionRate}%</strong></span>
+                      </div>
+                    </div>
+
+                    {efficiencyPercent < 50 && (
+                      <div className="text-[7.5px] text-zinc-500 italic leading-snug border-t border-zinc-900/65 pt-1.5">
+                        💡 <strong>Dica Didática:</strong> {coChannelCount > 0 
+                          ? 'Gargalo de RF co-canal! Mude um dos roteadores para canais livres ou clique em "Otimizar Canais" para eliminar sobreposição!'
+                          : 'Sinal degradado por materiais físicos. Tente aproximar ou use canal de 5GHz.'}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               <div className="absolute bottom-0 left-0 right-0 h-4 bg-zinc-950/85 backdrop-blur-sm flex items-center justify-between px-3 text-[9px] font-mono text-zinc-400 rounded-b-xl z-20 select-none">
                 {hoverInfo ? (
                   <div className="flex w-full justify-between items-center">
