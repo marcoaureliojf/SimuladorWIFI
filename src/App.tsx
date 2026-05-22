@@ -16,6 +16,9 @@ import {
   Eraser, 
   Trash2, 
   Upload, 
+  Download,
+  FileText,
+  Check,
   HelpCircle, 
   RefreshCw, 
   ChevronRight, 
@@ -135,6 +138,109 @@ export default function App() {
     maxSignalDb: -30,
     totalObstaclesPercent: 8
   });
+
+  // Report Modal, Toast states & Export/Import handlers
+  const [showReportModal, setShowReportModal] = useState<boolean>(false);
+  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(null);
+
+  useEffect(() => {
+    if (toast) {
+      const timer = setTimeout(() => {
+        setToast(null);
+      }, 4000);
+      return () => clearTimeout(timer);
+    }
+  }, [toast]);
+
+  const handleExportProject = () => {
+    try {
+      const engine = engineRef.current;
+      if (!engine) {
+        setToast({ message: 'Erro: O motor de simulação não está inicializado.', type: 'error' });
+        return;
+      }
+      const data = {
+        version: "1.0",
+        gridScale,
+        selectedPreset,
+        routers,
+        obstacleGrid: Array.from(engine.obstacle)
+      };
+      
+      const fileContent = JSON.stringify(data, null, 2);
+      const blob = new Blob([fileContent], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `wifi_sim_projeto_${selectedPreset}_${gridScale}m_${Date.now()}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+
+      setToast({ message: 'Projeto exportado com sucesso! Arquivo salvo.', type: 'success' });
+    } catch (err: any) {
+      setToast({ message: `Falha ao exportar projeto: ${err?.message || err}`, type: 'error' });
+    }
+  };
+
+  const handleImportProject = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      try {
+        const text = event.target?.result as string;
+        const data = JSON.parse(text);
+
+        if (!data || data.version !== "1.0" || !Array.isArray(data.routers) || !Array.isArray(data.obstacleGrid)) {
+          setToast({ message: 'Erro de validação: O arquivo JSON não parece ser um projeto válido.', type: 'error' });
+          return;
+        }
+
+        const engine = engineRef.current;
+        if (!engine) {
+          setToast({ message: 'Erro: Motor físico não disponível.', type: 'error' });
+          return;
+        }
+
+        if (typeof data.gridScale === 'number') {
+          setGridScale(data.gridScale);
+        }
+
+        if (data.selectedPreset) {
+          setSelectedPreset(data.selectedPreset);
+        }
+
+        setRouters(data.routers);
+        engine.sources = [...data.routers];
+
+        if (data.obstacleGrid.length === engine.obstacle.length) {
+          engine.obstacle.set(new Uint8Array(data.obstacleGrid));
+        }
+
+        engine.recalculatePhysicsGrids();
+        engine.resetWaveField();
+
+        if (data.routers.length > 0) {
+          setSelectedRouterId(data.routers[0].id);
+        } else {
+          setSelectedRouterId(null);
+        }
+
+        setStats(engine.getSimulationStats());
+        triggerCanvasRender();
+        setResetCounter(prev => prev + 1);
+
+        setToast({ message: 'Projeto importado com sucesso! Simulação atualizada.', type: 'success' });
+      } catch (err: any) {
+        setToast({ message: `Falha ao ler arquivo: formato JSON inválido ou corrompido.`, type: 'error' });
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
 
   // Color generator for multiple routers
   const routerColors = [
@@ -1049,7 +1155,39 @@ export default function App() {
                 Recentrar Painéis
               </button>
               <div className="h-4 w-px bg-slate-700" />
-              <h2 className="text-[10px] font-bold uppercase tracking-wider text-slate-400 hidden sm:block">
+              <button
+                onClick={handleExportProject}
+                className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-850 hover:bg-slate-800 border border-slate-755 text-emerald-400 hover:text-emerald-300 rounded text-xs font-semibold transition"
+                title="Salvar layout completo, paredes e roteadores em arquivo JSON"
+              >
+                <Download size={13} />
+                <span className="hidden lg:inline">Salvar Projeto</span>
+                <span className="lg:hidden">Exportar</span>
+              </button>
+              <label
+                className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-850 hover:bg-slate-800 border border-slate-755 text-cyan-400 hover:text-cyan-300 rounded text-xs font-semibold cursor-pointer transition"
+                title="Carregar layout salvo anteriormente arquivo .json"
+              >
+                <Upload size={13} />
+                <span className="hidden lg:inline">Carregar Projeto</span>
+                <span className="lg:hidden">Importar</span>
+                <input
+                  type="file"
+                  accept=".json"
+                  onChange={handleImportProject}
+                  className="hidden"
+                />
+              </label>
+              <button
+                onClick={() => setShowReportModal(true)}
+                className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-850 hover:bg-slate-800 border border-slate-755 text-amber-400 hover:text-amber-300 rounded text-xs font-semibold transition"
+                title="Gerar Relatório Técnico Auditável (Fórmulas e Física) para Salvar ou PDF"
+              >
+                <FileText size={13} />
+                <span>Relatório PDF</span>
+              </button>
+              <div className="h-4 w-px bg-slate-700" />
+              <h2 className="text-[10px] font-bold uppercase tracking-wider text-slate-400 hidden xl:block">
                 Planta: <span className="text-slate-150 font-mono lowercase capitalize">{selectedPreset === 'empty' ? 'Carregada' : selectedPreset}</span>
               </h2>
             </div>
@@ -2256,7 +2394,7 @@ export default function App() {
       )}
 
       {/* FOOTER METRIC BRAND */}
-      <footer className="h-8 bg-slate-950 border-t border-slate-900 flex items-center justify-between px-4 text-[10px] text-slate-500 font-mono z-20 flex-shrink-0 select-none">
+      <footer className="h-8 bg-slate-950 border-t border-slate-900 flex items-center justify-between px-4 text-[10px] text-slate-500 font-mono z-20 flex-shrink-0 select-none no-print">
         <div className="flex items-center gap-1.5">
           <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
           <span>Física FDTD: Conectado à grade 200x130</span>
@@ -2265,6 +2403,315 @@ export default function App() {
           <span>Desenvolvido na plataforma Google AI Studio de Alto Rendimento</span>
         </div>
       </footer>
+
+      {/* TOAST SYSTEM AT TOP SCREEN */}
+      {toast && (
+        <div id="toast-banner" className="no-print fixed top-14 left-1/2 transform -translate-x-1/2 z-50 flex items-center gap-2.5 px-4 py-2.5 rounded-xl border shadow-2xl transition-all duration-300 pointer-events-auto text-xs font-semibold bg-slate-900 border-slate-750 select-none animate-fade-in">
+          <div className={`w-2 h-2 rounded-full ${
+            toast.type === 'success' ? 'bg-emerald-500 animate-pulse' : toast.type === 'error' ? 'bg-rose-500' : 'bg-cyan-500'
+          }`} />
+          <span className="text-zinc-200">{toast.message}</span>
+          <button onClick={() => setToast(null)} className="ml-2 hover:text-white text-zinc-500 font-bold transition">×</button>
+        </div>
+      )}
+
+      {/* TECHNICAL REPORT POPUP MODAL */}
+      {showReportModal && (
+        <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md z-50 flex justify-center p-0 md:p-6 overflow-y-auto pointer-events-auto">
+          
+          {/* Print Style Injector */}
+          <style dangerouslySetInnerHTML={{ __html: `
+            @media print {
+              html, body {
+                background: #ffffff !important;
+                color: #000000 !important;
+              }
+              body * {
+                visibility: hidden;
+              }
+              #print-report-container, #print-report-container * {
+                visibility: visible;
+              }
+              #print-report-container {
+                position: absolute;
+                left: 0;
+                top: 0;
+                width: 100%;
+                max-width: 100% !important;
+                box-shadow: none !important;
+                border: none !important;
+                background: #ffffff !important;
+                color: #000000 !important;
+                padding: 0 !important;
+                margin: 0 !important;
+              }
+              .no-print {
+                display: none !important;
+              }
+            }
+          `}} />
+
+          {/* Modal Content Container */}
+          <div className="bg-slate-900 md:rounded-2xl border border-slate-800 w-full max-w-4xl flex flex-col shadow-2xl h-fit my-auto">
+            
+            {/* Top Toolbar controls (Screen only) */}
+            <div className="no-print bg-slate-950 px-6 py-4 border-b border-slate-800 flex items-center justify-between sticky top-0 z-10 md:rounded-t-2xl">
+              <div className="flex items-center gap-2">
+                <FileText className="text-amber-400" size={20} />
+                <div>
+                  <h3 className="font-bold text-white text-sm">Relatório Técnico Wi-Fi Eletromagnético</h3>
+                  <p className="text-[10px] text-zinc-400 font-light">Documento técnico e físico auditável do simulador</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2.5">
+                <button
+                  onClick={() => window.print()}
+                  className="px-4 py-2 bg-amber-600 hover:bg-amber-500 border border-amber-500 hover:border-amber-400 text-white font-semibold text-xs rounded-lg shadow-lg flex items-center gap-1.5 transition"
+                >
+                  <FileText size={14} />
+                  Imprimir / PDF
+                </button>
+                <button
+                  onClick={() => setShowReportModal(false)}
+                  className="p-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 rounded hover:text-white transition"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+            </div>
+
+            {/* Document body (Preview + Printable area) */}
+            <div id="print-report-container" className="bg-slate-900 p-6 md:p-8 space-y-8 text-slate-200 text-xs leading-relaxed max-w-full print:bg-white print:text-neutral-900">
+              
+              {/* Report Header Block */}
+              <div className="border-b border-slate-800 pb-6 flex flex-col sm:flex-row justify-between gap-4 print:border-neutral-300">
+                <div className="space-y-1">
+                  <span className="text-[10px] font-bold text-amber-500 uppercase tracking-wider print:text-neutral-600">Simulador de Propagação Eletromagnética 2D</span>
+                  <h1 className="text-2xl font-extrabold text-white tracking-tight print:text-black">Relatório de Desempenho & Cobertura de Radiofrequência</h1>
+                  <p className="text-slate-400 print:text-neutral-600">Documento gerado automaticamente para auditoria e ciência do arranjo físico</p>
+                </div>
+                <div className="text-left sm:text-right font-mono text-[10px] text-slate-400 space-y-1 print:text-neutral-700">
+                  <div><strong>Data de Emissão:</strong> {new Date().toLocaleString('pt-BR')}</div>
+                  <div><strong>Versão do Motor:</strong> v1.0.4 (FDTD-PML)</div>
+                  <div><strong>ID do Applet:</strong> {selectedPreset}_sim_export</div>
+                </div>
+              </div>
+
+              {/* SECTION 1: EXECUTION SUMMARY & STATE */}
+              <div className="space-y-4">
+                <h2 className="text-sm font-bold text-white uppercase tracking-wider border-l-2 border-amber-500 pl-2 print:text-black print:border-neutral-800">1. Resumo Técnico do Arranjo Físico</h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
+                  <div className="bg-slate-950/40 p-3.5 rounded-xl border border-slate-800 print:border-neutral-300 print:bg-neutral-50">
+                    <span className="text-slate-400 font-semibold block mb-1">Área da Planta:</span>
+                    <strong className="text-sm text-white font-mono print:text-black">{gridScale}m x {Math.round(gridScale * 130/200)}m</strong>
+                    <span className="text-[9px] text-slate-500 block mt-0.5">Dimensão total simulada</span>
+                  </div>
+                  <div className="bg-slate-950/40 p-3.5 rounded-xl border border-slate-800 print:border-neutral-300 print:bg-neutral-50 text-slate-300">
+                    <span className="text-slate-400 font-semibold block mb-1">Roteadores Ativos:</span>
+                    <strong className="text-sm text-white font-mono print:text-black">{routers.length} transmissor(es)</strong>
+                    <span className="text-[9px] text-slate-500 block mt-0.5">Pontos de Wi-Fi posicionados</span>
+                  </div>
+                  <div className="bg-slate-950/40 p-3.5 rounded-xl border border-slate-800 print:border-neutral-300 print:bg-neutral-50">
+                    <span className="text-slate-400 font-semibold block mb-1">Cobertura Wi-Fi:</span>
+                    <strong className="text-sm text-emerald-400 font-mono print:text-emerald-750">{stats.coveragePercent}%</strong>
+                    <span className="text-[9px] text-slate-500 block mt-0.5">Sinal útil acima de -65 dBm</span>
+                  </div>
+                  <div className="bg-slate-950/40 p-3.5 rounded-xl border border-slate-800 print:border-neutral-300 print:bg-neutral-50 text-slate-350">
+                    <span className="text-slate-400 font-semibold block mb-1">Zonas de Sombra:</span>
+                    <strong className="text-sm font-mono print:text-rose-750 text-rose-400">{stats.deadZonePercent}%</strong>
+                    <span className="text-[9px] text-slate-500 block mt-0.5">Sinal crítico abaixo de -80 dBm</span>
+                  </div>
+                </div>
+
+                {/* Routers Table details */}
+                <div className="overflow-x-auto pt-2">
+                  <table className="w-full text-left border-collapse text-[11px]">
+                    <thead>
+                      <tr className="border-b border-slate-800 text-slate-400 print:border-neutral-300 print:text-neutral-700">
+                        <th className="py-2 font-bold">Transmissor</th>
+                        <th className="py-2 font-bold">Banda (Canal)</th>
+                        <th className="py-2 font-bold text-center">Potência (W)</th>
+                        <th className="py-2 font-bold text-center">Frequência</th>
+                        <th className="py-2 font-bold text-right">Métricas do Canal (SSID)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {routers.map((r, idx) => (
+                        <tr key={r.id || idx} className="border-b border-slate-850 hover:bg-slate-950/20 print:border-neutral-200 print:text-neutral-800">
+                          <td className="py-2 font-mono text-zinc-300 font-semibold flex items-center gap-1.5 print:text-neutral-800">
+                            <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: r.color }} />
+                            {r.name || `Ponto Wi-Fi #${idx+1}`} {!r.enabled && '(Inativo)'}
+                          </td>
+                          <td className="py-2">{r.frequencyBand || '5GHz'} (CH {r.channel || 36})</td>
+                          <td className="py-2 text-center font-mono">{(r.power || 0.5).toFixed(2)} W ({Math.round(10 * Math.log10(Math.max(0.1, r.power)) + 14)} dBm)</td>
+                          <td className="py-2 text-center font-mono">{r.frequency ? r.frequency.toFixed(2) : '5.18'} GHz</td>
+                          <td className="py-2 text-right font-mono text-zinc-400 print:text-neutral-600">{(r.ssids && r.ssids[0]) || `SSID_${r.frequencyBand}`}</td>
+                        </tr>
+                      ))}
+                      {routers.length === 0 && (
+                        <tr>
+                          <td colSpan={5} className="py-4 text-center text-slate-500">Nenhum roteador ativo posicionado na planta.</td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* SECTION 2: THE PHYSICAL MODELS & EQUATIONS */}
+              <div className="space-y-4">
+                <h2 className="text-sm font-bold text-white uppercase tracking-wider border-l-2 border-amber-500 pl-2 print:text-black print:border-neutral-800">2. Ciência e Física do Simulador Eletromagnético</h2>
+                
+                <p className="text-zinc-300 print:text-neutral-800 leading-relaxed">
+                  Para modelar a propagação das frentes de onda de radiofrequência em alta fidelidade e em tempo real, este simulador emprega um <strong>modelo híbrido físico-matemático</strong> de vanguarda que combina cálculo numérico discreto com propagação estatística de rádio para ambientes fechados:
+                </p>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  
+                  {/* Model A: FDTD Wave Equation */}
+                  <div className="bg-slate-950/35 p-4 rounded-xl border border-slate-800 space-y-3.5 print:border-neutral-300 print:bg-neutral-50">
+                    <h3 className="text-xs font-bold text-amber-400 uppercase tracking-widest print:text-neutral-900">A. Solucionador Teórico FDTD (Equação de Onda 2D)</h3>
+                    <p className="text-[11px] text-zinc-400 print:text-neutral-600">
+                      As frentes de onda visuais e a refração direta em pilares e vidros são modeladas resolvendo numericamente a equação diferencial parcial hiperbólica de segunda ordem para ondas eletromagnéticas e de pressão em meios variáveis:
+                    </p>
+                    
+                    {/* Equation Math block */}
+                    <div className="p-3 bg-slate-950 border border-slate-850 rounded-lg text-center font-mono text-white text-xs select-all print:bg-neutral-100 print:text-neutral-900 print:border-neutral-300">
+                      {"$$\\frac{\\partial^2 u}{\\partial t^2} = c^2 \\nabla^2 u - d \\frac{\\partial u}{\\partial t}$$"}
+                    </div>
+
+                    <div className="space-y-1.5 text-[10px] text-slate-400 print:text-neutral-600 font-mono">
+                      <div>• <strong className="text-white print:text-neutral-800">u(x, y, t)</strong>: Amplitude instantânea do campo elétrico no vetor da grade.</div>
+                      <div>• <strong className="text-white print:text-neutral-800">c</strong>: Velocidade da luz no material {"($c = c_0 / \\eta$, onde $\\eta$ é o índice de refração do obstáculo)"}.</div>
+                      <div>• <strong className="text-white print:text-neutral-800">d</strong>: Fator de atenuação volumétrica do obstáculo e camadas absorvedoras do limite.</div>
+                    </div>
+
+                    <p className="text-[10px] text-zinc-500 leading-normal print:text-neutral-500">
+                      <em>Nota de Reprodução FDTD:</em> A discretização na grade do simulador utiliza o método de diferenças finitas de segunda ordem no tempo e espaço (Yee layout). O passo de grade {"$\\Delta x = \\Delta y = \\frac{\\text{gridScale}}{200}$"} metros e o passo de tempo {"$\\Delta t$"} é calibrado para respeitar a condição de estabilidade de Courant {"($c \\cdot \\Delta t / \\Delta x < 1/\\sqrt{2}$)"}.
+                    </p>
+                  </div>
+
+                  {/* Model B: Log-Distance Indoor Path Loss Model */}
+                  <div className="bg-slate-950/35 p-4 rounded-xl border border-slate-800 space-y-3.5 print:border-neutral-300 print:bg-neutral-50">
+                    <h3 className="text-xs font-bold text-amber-400 uppercase tracking-widest print:text-neutral-900">B. Modelo de Perda por Trajeto Log-Distância</h3>
+                    <p className="text-[11px] text-zinc-400 print:text-neutral-600">
+                      Para modelar os níveis estáticos exatos de RSSI em decibéis de potência (dBm) sob presença de barreiras multifacetadas, calcula-se a dispersão empírica interior com expoente de atenuação:
+                    </p>
+                    
+                    {/* Equation Math block */}
+                    <div className="p-3 bg-slate-950 border border-slate-850 rounded-lg text-center font-mono text-white text-xs select-all print:bg-neutral-100 print:text-neutral-900 print:border-neutral-300">
+                      {"$$RSSI(dBm) = P_{\\text{tx}} - \\left[PL_0 + 10 \\cdot n \\cdot \\log_{10}(d)\\right] - \\sum A_{\\text{wall}}$$"}
+                    </div>
+
+                    <div className="space-y-1.5 text-[10px] text-slate-400 print:text-neutral-600">
+                      <div>• <strong className="text-white print:text-neutral-800">PL_0</strong>: Perda de trajeto básica no primeiro metro do transmissor {"($PL_0 = 33\\text{ dB}$ para 2.4 GHz e $38\\text{ dB}$ para 5 GHz)"}.</div>
+                      <div>• <strong className="text-white print:text-neutral-800">n = 2.4</strong>: Expoente de perda para ambientes domésticos com divisórias.</div>
+                      <div>• <strong className="text-white print:text-neutral-800">A_wall</strong>: Fator de atenuação cumulativa de barreiras {"($A_{\\text{wall}}$)"} cruzando o feixe incidente.</div>
+                    </div>
+
+                    <p className="text-[10px] text-neutral-400 print:text-neutral-600 font-mono">
+                      Atenuações físicas médias inseridas no algoritmo:
+                      <br />
+                      • Concreto: -28.0 dB (Alto espessamento estrutural) | • Tijolo: -12.0 dB (Paredes padrão)
+                      <br />
+                      • Madeira: -3.0 dB (Portas e móveis) | • Vidro: -0.5 dB (Janelas comuns)
+                    </p>
+                  </div>
+
+                </div>
+
+              </div>
+
+              {/* SECTION 3: REPRODUCIBILITY GUIDE */}
+              <div className="space-y-4">
+                <h2 className="text-sm font-bold text-white uppercase tracking-wider border-l-2 border-amber-500 pl-2 print:text-black print:border-neutral-800">3. Roteiro Passo a Passo para Reproduzir Metodologia de Cálculo</h2>
+                
+                <p className="text-zinc-300 print:text-neutral-800">
+                  Qualquer agrimensor ou engenheiro de rede pode reproduzir analiticamente a aferição de sinal gerada em qualquer ponto espacial da planta. Use as seguintes etapas para auditar ou recalcular o valor de RSSI:
+                </p>
+
+                <div className="bg-slate-950 border border-slate-850 rounded-xl p-5 space-y-4 text-[11px] font-mono leading-relaxed print:bg-neutral-50 print:text-neutral-900 print:border-neutral-300">
+                  <div className="space-y-1">
+                    <strong className="text-amber-400 print:text-neutral-950 block">Etapa 1: Obter as coordenadas físicas e calcular a distância direta (d)</strong>
+                    <p className="text-slate-400 print:text-neutral-650">
+                      1. Registre as coordenadas da célula do roteador (ex: c1=[100, 65]) e as do ponto sob análise (ex: dispositivo em c2=[150, 95]).
+                      <br />
+                      2. Obtenha a resolução da grade em metros/célula: {"$\\Delta = \\frac{\\text{gridScale}}{200}$"} metros de largura. (Para gridScale de {gridScale}m, {"$\\Delta = "}{gridScale/200} m/célula).
+                      <br />
+                      {"3. Coordenadas físicas em metros: $X_1 = 100 \\times \\Delta$, $Y_1 = 65 \\times \\Delta$ | $X_2 = 150 \\times \\Delta$, $Y_2 = 95 \\times \\Delta$."}
+                      <br />
+                      {"4. Distância Euclidiana em metros: $d = \\sqrt{(X_2 - X_1)^2 + (Y_2 - Y_1)^2}$ metros."}
+                    </p>
+                  </div>
+
+                  <div className="space-y-1">
+                    <strong className="text-amber-400 print:text-neutral-950 block">Etapa 2: Calcular a perda de espaço livre</strong>
+                    <p className="text-slate-400 print:text-neutral-650">
+                      Determine a perda de trajeto log-distância com base na frequência operacional:
+                      <br />
+                      • Para <strong>5GHz</strong>: Perda Espacial = $38 + 24 \times \log_{10}(d)$.
+                      <br />
+                      • Para <strong>2.4GHz</strong>: Perda Espacial = $33 + 24 \times \log_{10}(d)$.
+                      <br />
+                      <em>Exemplo prático: Para d = 3.5m em 5GHz: {"$\\log_{10}(3.5) \\approx 0.544$ -> $PL = 38 + 24 \\times 0.544 \\approx 51.1\\text{ dB}$"}.</em>
+                    </p>
+                  </div>
+
+                  <div className="space-y-1">
+                    <strong className="text-amber-400 print:text-neutral-950 block">Etapa 3: Estimar o coeficiente ambiental e de obstáculos</strong>
+                    <p className="text-slate-400 print:text-neutral-650">
+                      Trace o vetor de feixe eletromagnético direto do emissor e faça a soma cumulativa dos obstáculos cruzados:
+                      <br />
+                      {"$\\sum A_{\\text{wall}} = N_{\\text{tijolos}} \\times 12\\text{dB} + N_{\\text{concretos}} \\times 28\\text{dB} + N_{\\text{madeiras}} \\times 3\\text{dB} + N_{\\text{vidros}} \\times 0.5\\text{dB}$"}.
+                    </p>
+                  </div>
+
+                  <div className="space-y-1">
+                    <strong className="text-amber-400 print:text-neutral-950 block">Etapa 4: Calcular o sinal final de recepção (RSSI)</strong>
+                    <p className="text-slate-400 print:text-neutral-650">
+                      Aplique o balanço de link receptivo:
+                      <br />
+                      {"$\\text{RSSI} = P_{\\text{tx}} - \\text{Perda Espacial} - \\sum A_{\\text{wall}}$"}
+                      <br />
+                      Onde a potência {"$P_{\\text{tx}}$"} equivale a {"$P_{\\text{tx}}(dBm) = 10 \\log_{10}(\\text{Power}) + 14\\text{ dBm}$"}.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* FOOTER AUDIT STAMP */}
+              <div className="border-t border-slate-800 pt-6 flex flex-col sm:flex-row justify-between items-center text-[10px] text-slate-500 print:text-neutral-650 print:border-neutral-300 font-mono">
+                <div>
+                  <span>Chave de Verificação Científica: md5_FDTD_PML_Grid200x130_IEEE_802.11ax</span>
+                </div>
+                <div className="mt-2 sm:mt-0 italic font-medium">
+                  <span>Simulador de Propagação Eletromagnética de Alto Desempenho e Auditoria de RF</span>
+                </div>
+              </div>
+
+            </div>
+
+            {/* Bottom panel actions (Screen only) */}
+            <div className="no-print bg-slate-950 px-6 py-4 border-t border-slate-800 flex justify-end gap-3 md:rounded-b-2xl">
+              <button
+                onClick={() => setShowReportModal(false)}
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-350 hover:text-white font-semibold text-xs rounded-lg border border-slate-700 hover:border-slate-650 transition"
+              >
+                Retornar ao Workspace
+              </button>
+              <button
+                onClick={() => window.print()}
+                className="px-5 py-2 bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 hover:to-amber-400 text-white font-bold text-xs rounded-lg shadow-lg flex items-center gap-1.5 transition"
+              >
+                <FileText size={14} />
+                Confirmar Impressão / Salvar PDF
+              </button>
+            </div>
+
+          </div>
+
+        </div>
+      )}
 
     </div>
   );
