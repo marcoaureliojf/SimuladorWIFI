@@ -1422,10 +1422,10 @@ export default function App() {
 
                   // Uses an indoor Log-distance path loss model synced to standard home dimensions
                   const is5G = router.frequencyBand === '5GHz';
-                  const baseLoss = is5G ? 38 : 33;
+                  const baseLoss = is5G ? 54 : 49;
                   const pathLossExponent = 2.4;
                   const pathLoss = baseLoss + 10 * pathLossExponent * Math.log10(distance);
-                  const txPowerDb = 10 * Math.log10(Math.max(0.1, router.power)) + 14;
+                  const txPowerDb = 10 * Math.log10(Math.max(0.01, router.power)) + 30;
 
                   let wallAttenuation = 0;
                   const engine = engineRef.current;
@@ -2531,7 +2531,7 @@ export default function App() {
                             {r.name || `Ponto Wi-Fi #${idx+1}`} {!r.enabled && '(Inativo)'}
                           </td>
                           <td className="py-2">{r.frequencyBand || '5GHz'} (CH {r.channel || 36})</td>
-                          <td className="py-2 text-center font-mono">{(r.power || 0.5).toFixed(2)} W ({Math.round(10 * Math.log10(Math.max(0.1, r.power)) + 14)} dBm)</td>
+                          <td className="py-2 text-center font-mono">{(r.power || 0.5).toFixed(2)} W ({Math.round(10 * Math.log10(Math.max(0.01, r.power)) + 30)} dBm)</td>
                           <td className="py-2 text-center font-mono">{r.frequency ? r.frequency.toFixed(2) : '5.18'} GHz</td>
                           <td className="py-2 text-right font-mono text-zinc-400 print:text-neutral-600">{(r.ssids && r.ssids[0]) || `SSID_${r.frequencyBand}`}</td>
                         </tr>
@@ -2665,7 +2665,7 @@ export default function App() {
                       <br />
                       {"$\\text{RSSI} = P_{\\text{tx}} - \\text{Perda Espacial} - \\sum A_{\\text{wall}}$"}
                       <br />
-                      Onde a potência {"$P_{\\text{tx}}$"} equivale a {"$P_{\\text{tx}}(dBm) = 10 \\log_{10}(\\text{Power}) + 14\\text{ dBm}$"}.
+                      Onde a potência {"$P_{\\text{tx}}$"} equivale a {"$P_{\\text{tx}}(dBm) = 10 \\log_{10}(\\text{Power}) + 30\\text{ dBm}$"}.
                     </p>
                   </div>
                 </div>

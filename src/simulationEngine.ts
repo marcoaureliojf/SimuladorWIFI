@@ -714,15 +714,15 @@ export class SimulationEngine {
           const is5G = router.frequencyBand === '5GHz' || router.frequency >= 4.0;
           const freqGhz = is5G ? 5.18 : 2.45;
 
-          // Free-space base loss: 5GHz -> 38 dB, 2.4GHz -> 33 dB
-          const baseLoss = is5G ? 38.0 : 33.0;
+          // Free-space base loss (adjusted to match correct dBm reference): 5GHz -> 54 dB, 2.4GHz -> 49 dB
+          const baseLoss = is5G ? 54.0 : 49.0;
 
           // Standard indoor path loss exponent (ITU-R P.1238, average partition load)
           const pathLossExponent = 2.4;
           const pathLoss = baseLoss + 10.0 * pathLossExponent * Math.log10(distance);
 
-          // Transmitter Power in dBm: dBm = 10 * log10(Power in Watts) + 14
-          const txPowerDb = 10.0 * Math.log10(Math.max(0.01, router.power)) + 14.0;
+          // Transmitter Power in dBm: dBm = 10 * log10(Power in Watts) + 30
+          const txPowerDb = 10.0 * Math.log10(Math.max(0.01, router.power)) + 30.0;
 
           // Electromagnetics loss: DDA raytracing over real relative permittivity & conductivity
           const wallAttenuation = this.calculateRayWallAttenuation(rx, ry, x, y, freqGhz);
