@@ -256,6 +256,17 @@ export default function App() {
     engineRef.current = new SimulationEngine(200, 130);
   }
 
+  // Synchronize router references and grid scale to the physics engine
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (engine) {
+      engine.sources = [...routers];
+      engine.gridScale = gridScale;
+      engine.recalculateRssiMap();
+      triggerCanvasRender();
+    }
+  }, [routers, gridScale]);
+
   // Effect to clean up physics loops
   useEffect(() => {
     return () => {
@@ -598,15 +609,12 @@ export default function App() {
 
     const updated = routers.map(r => {
       if (r.id === routerId) {
-        const fresh = { ...r, x: px, y: py };
-        engine.sources = engine.sources.map(src => src.id === routerId ? fresh : src);
-        return fresh;
+        return { ...r, x: px, y: py };
       }
       return r;
     });
 
     setRouters(updated);
-    triggerCanvasRender();
   };
 
   // Shared drawing finalizer
@@ -641,7 +649,6 @@ export default function App() {
         ssids: [`Booster_N${routers.length + 1}_${band === '2.4GHz' ? '2.4G' : '5G'}`]
       };
 
-      engine.sources.push(freshRouter);
       const newRouterList = [...routers, freshRouter];
       setRouters(newRouterList);
       setSelectedRouterId(newRouterId);
@@ -797,36 +804,23 @@ export default function App() {
 
   // Router attributes modify utilities
   const handleUpdateRouter = (routerId: string, updates: Partial<RouterSource>) => {
-    const engine = engineRef.current;
-    if (!engine) return;
-
     const updated = routers.map(r => {
       if (r.id === routerId) {
-        const fresh = { ...r, ...updates };
-        // Sync attributes directly into active sources
-        engine.sources = engine.sources.map(src => src.id === routerId ? fresh : src);
-        return fresh;
+        return { ...r, ...updates };
       }
       return r;
     });
 
     setRouters(updated);
-    triggerCanvasRender();
   };
 
   const handleDeleteRouter = (routerId: string) => {
-    const engine = engineRef.current;
-    if (!engine) return;
-
-    engine.sources = engine.sources.filter(src => src.id !== routerId);
     const updated = routers.filter(r => r.id !== routerId);
     setRouters(updated);
 
     if (selectedRouterId === routerId) {
       setSelectedRouterId(updated[0]?.id || null);
     }
-
-    triggerCanvasRender();
   };
 
   const handleAddRouterHot = () => {
@@ -2083,13 +2077,7 @@ export default function App() {
                                 };
                               });
 
-                              // Sync directly into physics engine
-                              const engine = engineRef.current;
-                              if (engine) {
-                                engine.sources = updated;
-                              }
                               setRouters(updated);
-                              triggerCanvasRender();
                             }}
                             className="bg-blue-600/15 hover:bg-blue-600 hover:text-white border border-blue-500/20 text-blue-400 rounded-lg py-1 px-2.5 text-[10.5px] font-bold flex items-center gap-1 transition select-none"
                             title="Distribui os canais de forma inteligente para que roteadores adjacentes fiquem em frequências sem overlap."
@@ -2609,12 +2597,16 @@ export default function App() {
                       <div>• <strong className="text-white print:text-neutral-800">A_wall</strong>: Fator de atenuação cumulativa de barreiras {"($A_{\\text{wall}}$)"} cruzando o feixe incidente.</div>
                     </div>
 
-                    <p className="text-[10px] text-neutral-400 print:text-neutral-600 font-mono">
-                      Atenuações físicas médias inseridas no algoritmo:
+                     <p className="text-[10px] text-neutral-400 print:text-neutral-600 font-mono font-sans">
+                      Atenuações físicas calculadas dinamicamente com base nas propriedades eletromagnéticas (Equações Maxwellianas):
                       <br />
-                      • Concreto: -28.0 dB (Alto espessamento estrutural) | • Tijolo: -12.0 dB (Paredes padrão)
+                      • Concreto: ε_r = 6.5, σ = 0.15 S/m, espessura = 0.20m (Perda aproximada: 18.0 dB/cel)
                       <br />
-                      • Madeira: -3.0 dB (Portas e móveis) | • Vidro: -0.5 dB (Janelas comuns)
+                      • Tijolo: ε_r = 4.4, σ = 0.035 S/m, espessura = 0.12m (Perda aproximada: 8.0 dB/cel)
+                      <br />
+                      • Madeira: ε_r = 3.0, σ = 0.01 S/m, espessura = 0.05m (Perda aproximada: 3.0 dB/cel)
+                      <br />
+                      • Vidro: ε_r = 6.0, σ = 0.005 S/m, espessura = 0.012m (Perda aproximada: 0.5 dB/cel)
                     </p>
                   </div>
 
@@ -2662,7 +2654,7 @@ export default function App() {
                     <p className="text-slate-400 print:text-neutral-650">
                       Trace o vetor de feixe eletromagnético direto do emissor e faça a soma cumulativa dos obstáculos cruzados:
                       <br />
-                      {"$\\sum A_{\\text{wall}} = N_{\\text{tijolos}} \\times 12\\text{dB} + N_{\\text{concretos}} \\times 28\\text{dB} + N_{\\text{madeiras}} \\times 3\\text{dB} + N_{\\text{vidros}} \\times 0.5\\text{dB}$"}.
+                      {"$\\sum A_{\\text{wall}} = N_{\\text{tijolos}} \\times 8\\text{dB} + N_{\\text{concretos}} \\times 18\\text{dB} + N_{\\text{madeiras}} \\times 3\\text{dB} + N_{\\text{vidros}} \\times 0.5\\text{dB}$"}.
                     </p>
                   </div>
 

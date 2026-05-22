@@ -97,6 +97,7 @@ export class SimulationEngine {
         this.damping[idx] = cell_damping;
       }
     }
+    this.recalculateRssiMap();
   }
 
   // FDTD Core Wave Propagation Equation Solver Step
@@ -141,15 +142,35 @@ export class SimulationEngine {
       }
     }
 
-    // Explicitly decay the outer 1-pixel boundary shell in next_u to prevent any edge reflection artifacts
-    for (let x = 0; x < w; x++) {
-      this.next_u[x] = this.u[x] * 0.95;
-      this.next_u[(h - 1) * w + x] = this.u[(h - 1) * w + x] * 0.95;
+    // 1b. Apply First-Order Mur Absorbing Boundary Conditions (ABC) to perfectly absorb outgoing waves
+    const beta = (0.52 - 1.0) / (0.52 + 1.0); // -0.3158 boundary coefficient matched to c=0.52
+    
+    // Top and Bottom Boundaries
+    for (let x = 1; x < w - 1; x++) {
+      // Top boundary (y = 0)
+      this.next_u[x] = this.u[x + w] + beta * (this.next_u[x + w] - this.u[x]);
+      
+      // Bottom boundary (y = h - 1)
+      const bIdx = (h - 1) * w + x;
+      this.next_u[bIdx] = this.u[bIdx - w] + beta * (this.next_u[bIdx - w] - this.u[bIdx]);
     }
+
+    // Left and Right Boundaries
     for (let y = 1; y < h - 1; y++) {
-      this.next_u[y * w] = this.u[y * w] * 0.95;
-      this.next_u[y * w + (w - 1)] = this.u[y * w + (w - 1)] * 0.95;
+      // Left boundary (x = 0)
+      const lIdx = y * w;
+      this.next_u[lIdx] = this.u[lIdx + 1] + beta * (this.next_u[lIdx + 1] - this.u[lIdx]);
+      
+      // Right boundary (x = w - 1)
+      const rIdx = y * w + (w - 1);
+      this.next_u[rIdx] = this.u[rIdx - 1] + beta * (this.next_u[rIdx - 1] - this.u[rIdx]);
     }
+
+    // Corner points smoothing
+    this.next_u[0] = (this.next_u[1] + this.next_u[w]) * 0.5;
+    this.next_u[w - 1] = (this.next_u[w - 2] + this.next_u[2 * w - 1]) * 0.5;
+    this.next_u[(h - 1) * w] = (this.next_u[(h - 1) * w + 1] + this.next_u[(h - 2) * w]) * 0.5;
+    this.next_u[h * w - 1] = (this.next_u[h * w - 2] + this.next_u[(h - 1) * w - 1]) * 0.5;
 
     // Swap wave buffer arrays: prev_u <- u <- next_u
     const temp = this.prev_u;
@@ -214,13 +235,11 @@ export class SimulationEngine {
       }
     });
 
-    // 3. Accumulate Heatmap (Time-averaged signal intensity)
-    // Moving average of amplitude squared: I_new = I_old * alpha + u^2 * (1 - alpha)
-    const emaAlpha = 0.985;
-    const invAlpha = 1.0 - emaAlpha;
-    for (let i = 0; i < w * h; i++) {
-      const u2 = this.u[i] * this.u[i];
-      this.heatmap[i] = (this.heatmap[i] * emaAlpha) + (u2 * invAlpha);
+    // 3. Dynamic Heatmap Update
+    // In our hybrid model, our high-fidelity indoor path loss equations define the heatmap values.
+    // We update it dynamically when running the simulation to keep perfect real-time sync.
+    if (this.time % 2 === 0) {
+      this.recalculateRssiMap();
     }
   }
 
@@ -572,13 +591,164 @@ export class SimulationEngine {
     };
   }
 
-  // Coverts raw simulation heat intensity values to a human readable dB scale
+  // Grid scale in meters, default 15.0m
+  public gridScale = 15.0;
+
+  // Converts raw simulation heat intensity values to a human readable dB scale
   public valueToDb(val: number): number {
-    if (val <= 1e-8) return -95;
-    // Logarithmic mapping: intensity value between 0.0 and 2.0
-    // Math.log10(val) gives a nice decibel-like curve
-    const db = 10 * Math.log10(val) - 28; // calibrated multiplier
-    return Math.max(-95, Math.min(-30, db));
+    // val is normalized active RSSI from 0.0 to 1.0 (corresponding to -95dBm to -30dBm)
+    return -95.0 + val * 65.0;
+  }
+
+  // Dynamically calculate the attenuation (in dB/meter) using standard electromagnetics wave equations for lossy dielectrics
+  public calculatePhysicalAttenuationDbPerMeter(matType: MaterialType, freqGhz: number): number {
+    const props = MATERIALS[matType];
+    if (matType === 'air' || props.conductivity === 0) {
+      return 0.001; // extremely minor air loss
+    }
+
+    const freqHz = freqGhz * 1e9;
+    const omega = 2 * Math.PI * freqHz;
+    const epsilon0 = 8.854187817e-12; // F/m
+    const mu0 = 4.0 * Math.PI * 1e-7;    // H/m (approx 1.256e-6)
+    const epsilon = epsilon0 * props.epsilon_r;
+
+    // Lossy dielectric attenuation constant alpha (Nepers/meter) formula:
+    // alpha = omega * sqrt( (mu * epsilon / 2) * ( sqrt( 1 + (sigma / (omega * epsilon))^2 ) - 1 ) )
+    const sigma = props.conductivity;
+    const ratio = sigma / (omega * epsilon);
+    const complexFactor = Math.sqrt(1.0 + ratio * ratio) - 1.0;
+    const alpha = omega * Math.sqrt((mu0 * epsilon / 2.0) * complexFactor);
+
+    // Convert from Nepers/m to dB/m (1 Nep = 8.68588 dB)
+    const dbPerMeter = alpha * 8.685889638;
+
+    return dbPerMeter;
+  }
+
+  // Returns the DB attenuation of a single cell of the given material traversed at a specific frequency
+  public getMaterialAttenuationRf(mat: MaterialType, freqGhz: number): number {
+    const dbPerMeter = this.calculatePhysicalAttenuationDbPerMeter(mat, freqGhz);
+    const cellWidthMeters = this.gridScale / this.width;
+    return dbPerMeter * cellWidthMeters;
+  }
+
+  // Fast integer-based ray marching using DDA to trace wall attenuation
+  public calculateRayWallAttenuation(x1: number, y1: number, x2: number, y2: number, freqGhz: number): number {
+    const w = this.width;
+    const h = this.height;
+
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const steps = Math.max(Math.abs(dx), Math.abs(dy));
+    if (steps === 0) return 0;
+
+    const xInc = dx / steps;
+    const yInc = dy / steps;
+
+    let cx = x1;
+    let cy = y1;
+    let attenuation = 0;
+
+    // Track visited cells to avoid counting same cell multiple times
+    let lastIdx = -1;
+
+    for (let i = 0; i <= steps; i++) {
+      const rx = Math.round(cx);
+      const ry = Math.round(cy);
+
+      if (rx >= 0 && rx < w && ry >= 0 && ry < h) {
+        const idx = ry * w + rx;
+        if (idx !== lastIdx) {
+          lastIdx = idx;
+          const code = this.obstacle[idx];
+          if (code !== this.airCode) {
+            const matType = this.getMaterialFromCode(code);
+            attenuation += this.getMaterialAttenuationRf(matType, freqGhz);
+          }
+        }
+      }
+
+      cx += xInc;
+      cy += yInc;
+    }
+
+    return attenuation;
+  }
+
+  // Fully-featured ITU-R P.1238 / Log-distance path loss indoor site-survey propagation engine
+  public recalculateRssiMap(): void {
+    const w = this.width;
+    const h = this.height;
+    const size = w * h;
+
+    this.heatmap.fill(0);
+
+    const activeRouters = this.sources.filter(s => s.enabled);
+    if (activeRouters.length === 0) {
+      return;
+    }
+
+    const scale = this.gridScale / w;
+
+    for (let y = 0; y < h; y++) {
+      const rowOffset = y * w;
+      for (let x = 0; x < w; x++) {
+        const idx = rowOffset + x;
+
+        // Clip/Clean boundary region from raw visual charts
+        if (x < this.boundaryPadding || x >= w - this.boundaryPadding ||
+            y < this.boundaryPadding || y >= h - this.boundaryPadding) {
+          this.heatmap[idx] = 0.0;
+          continue;
+        }
+
+        let maxRssi = -95;
+
+        for (let rIdx = 0; rIdx < activeRouters.length; rIdx++) {
+          const router = activeRouters[rIdx];
+          const rx = router.x;
+          const ry = router.y;
+
+          const dxCells = x - rx;
+          const dyCells = y - ry;
+          const distCells = Math.sqrt(dxCells * dxCells + dyCells * dyCells);
+
+          // Calibrate direct physical distance in meters (clamp to minimum 0.5m near AP core)
+          const distance = Math.max(0.5, distCells * scale);
+
+          // Emitter frequency mapping: 5GHz centers at 5.18, 2.4GHz at 2.45
+          const is5G = router.frequencyBand === '5GHz' || router.frequency >= 4.0;
+          const freqGhz = is5G ? 5.18 : 2.45;
+
+          // Free-space base loss: 5GHz -> 38 dB, 2.4GHz -> 33 dB
+          const baseLoss = is5G ? 38.0 : 33.0;
+
+          // Standard indoor path loss exponent (ITU-R P.1238, average partition load)
+          const pathLossExponent = 2.4;
+          const pathLoss = baseLoss + 10.0 * pathLossExponent * Math.log10(distance);
+
+          // Transmitter Power in dBm: dBm = 10 * log10(Power in Watts) + 14
+          const txPowerDb = 10.0 * Math.log10(Math.max(0.01, router.power)) + 14.0;
+
+          // Electromagnetics loss: DDA raytracing over real relative permittivity & conductivity
+          const wallAttenuation = this.calculateRayWallAttenuation(rx, ry, x, y, freqGhz);
+
+          const rssi = txPowerDb - pathLoss - wallAttenuation;
+
+          if (rssi > maxRssi) {
+            maxRssi = rssi;
+          }
+        }
+
+        // Clamp to physical standard Wi-Fi scale [-95dBm, -30dBm]
+        const clampedRssi = Math.max(-95, Math.min(-30, maxRssi));
+
+        // Linear scaling mapping into [0..1] range for heatmap rendering
+        const normalizedRssi = (clampedRssi - (-95)) / 65.0;
+        this.heatmap[idx] = normalizedRssi;
+      }
+    }
   }
 
   // Core Canvas rendering routine

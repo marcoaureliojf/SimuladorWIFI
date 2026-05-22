@@ -9,6 +9,10 @@ export interface MaterialProperties {
   refractiveIndex: number; // For wave speed, c_factor = 1 / refractiveIndex
   attenuation: number; // Damping absorption factor
   description: string;
+  epsilon_r: number;        // Relative permittivity from IEEE research
+  conductivity: number;     // Conductivity in Siemens/meter
+  lossTangent: number;      // Loss tangent
+  thickness: number;        // Standard architectural wall thickness in meters
 }
 
 export const MATERIALS: Record<MaterialType, MaterialProperties> = {
@@ -20,7 +24,11 @@ export const MATERIALS: Record<MaterialType, MaterialProperties> = {
     rgb: [0, 0, 0],
     refractiveIndex: 1.0,
     attenuation: 0.001,
-    description: 'Ar livre, ideal para propagação de sinal sem entraves.'
+    description: 'Ar livre, ideal para propagação de sinal sem entraves.',
+    epsilon_r: 1.0,
+    conductivity: 0.0,
+    lossTangent: 0.0,
+    thickness: 1.0
   },
   wood: {
     id: 'wood',
@@ -30,7 +38,11 @@ export const MATERIALS: Record<MaterialType, MaterialProperties> = {
     rgb: [255, 0, 0],
     refractiveIndex: 1.4,
     attenuation: 0.03,
-    description: 'Atenuação moderada. Portas, painéis e móveis de madeira.'
+    description: 'Atenuação moderada. Portas, painéis e móveis de madeira.',
+    epsilon_r: 3.0,
+    conductivity: 0.01,
+    lossTangent: 0.02,
+    thickness: 0.05
   },
   glass: {
     id: 'glass',
@@ -40,7 +52,11 @@ export const MATERIALS: Record<MaterialType, MaterialProperties> = {
     rgb: [0, 255, 0],
     refractiveIndex: 1.5,
     attenuation: 0.008,
-    description: 'Baixa atenuação, mas causa forte reflexão e refração.'
+    description: 'Baixa atenuação, mas causa forte reflexão e refração.',
+    epsilon_r: 6.0,
+    conductivity: 0.005,
+    lossTangent: 0.01,
+    thickness: 0.012
   },
   brick: {
     id: 'brick',
@@ -50,7 +66,11 @@ export const MATERIALS: Record<MaterialType, MaterialProperties> = {
     rgb: [0, 0, 255],
     refractiveIndex: 2.0,
     attenuation: 0.09,
-    description: 'Atenuação forte. Paredes externas e paredes internas estruturais.'
+    description: 'Atenuação forte. Paredes externas e paredes internas estruturais.',
+    epsilon_r: 4.4,
+    conductivity: 0.035,
+    lossTangent: 0.05,
+    thickness: 0.12
   },
   concrete: {
     id: 'concrete',
@@ -60,7 +80,11 @@ export const MATERIALS: Record<MaterialType, MaterialProperties> = {
     rgb: [255, 255, 255],
     refractiveIndex: 3.0,
     attenuation: 0.25,
-    description: 'Atenuação altíssima. Colunas de concreto armado e vigas.'
+    description: 'Atenuação altíssima. Colunas de concreto armado e vigas.',
+    epsilon_r: 6.5,
+    conductivity: 0.15,
+    lossTangent: 0.12,
+    thickness: 0.20
   }
 };
 
