@@ -550,8 +550,8 @@ export class SimulationEngine {
     let maxSignal = 0;
     let obstacleCellsCount = 0;
 
-    // Loop through cells inside bound box to exclude borders which are damped anyway
-    const pad = this.boundaryPadding;
+    // Loop through cells inside bound box to exclude outer frame boundary
+    const pad = 1;
     for (let y = pad; y < h - pad; y++) {
       for (let x = pad; x < w - pad; x++) {
         const idx = y * w + x;
@@ -696,13 +696,6 @@ export class SimulationEngine {
       for (let x = 0; x < w; x++) {
         const idx = rowOffset + x;
 
-        // Clip/Clean boundary region from raw visual charts
-        if (x < this.boundaryPadding || x >= w - this.boundaryPadding ||
-            y < this.boundaryPadding || y >= h - this.boundaryPadding) {
-          this.heatmap[idx] = 0.0;
-          continue;
-        }
-
         let maxRssi = -95;
 
         for (let rIdx = 0; rIdx < activeRouters.length; rIdx++) {
@@ -774,7 +767,7 @@ export class SimulationEngine {
     // Returns [r, g, b] based on thermal map gradient: Blue -> Cyan -> Green -> Yellow -> Orange -> Red -> White
     const getHeatColor = (val: number): [number, number, number] => {
       // Map to 0-1
-      const normalized = Math.min(1.0, Math.pow(val * 4.5, 0.45)); // Gamma scaling to boost visual range
+      const normalized = Math.min(1.0, Math.max(0.0, val));
 
       if (normalized <= 0.05) {
         // Cold space (no connection / very low signal): deep cosmic indigo/violet
