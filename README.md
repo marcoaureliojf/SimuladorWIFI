@@ -15,6 +15,38 @@ Este é um simulador interativo de propagação de ondas eletromagnéticas e an�
 
 ---
 
+## 🏢 🆕 Funcionalidades de Planta Baixa Profissional (Upgrade Recente)
+
+Foi implementado um conjunto completo de ferramentas industriais para a importação e calibração de plantas baixas comerciais, permitindo transformar desenhos comuns de arquitetura em modelos de simulação física de alta precisão:
+
+### 1. Sistema de Renderização HD e Upscaling (800x520)
+*   **Visualização Nítida:** O canvas principal foi upscalado de `200x130` para **`800x520 pixels`** (alta definição), eliminando o aspecto serrilhado ou pixelado retro das paredes.
+*   **Integridade Física:** O grid matemático FDTD e de Ray Marching continua rodando no tamanho lógico ideal de `200x130` por motivos de performance, enquanto as interações visuais e de arrasto são traduzidas em tempo real de forma bidirecional.
+
+### 2. Calibração Métrica por 2 Pontos (Trena Virtual)
+*   **Calibração Dinâmica:** Permite clicar no botão **"Calibrar por 2 Pontos"**, traçar uma linha direta no mapa cobrindo uma barreira de distância conhecida (ex: vão de porta de 0.8m, ou parede de 5m) e digitar a distância real em metros.
+*   **Cálculo Automatizado:** A aplicação recalcula automaticamente o parâmetro `gridScale` físico do simulador e atualiza a barra de escala de tela e a régua do canvas instantaneamente:
+    $$\text{Largura Total (gridScale)} = \frac{200 \times d_{\text{real}}}{d_{\text{pixels}}}$$
+
+### 3. Modo Blueprint & Parser Monocromático Automático
+*   **Importação Prática:** Dispensa a necessidade de redesenhar a planta em cores primárias. O simulador processa imagens monocromáticas comerciais (tons de cinza ou linhas pretas sobre branco).
+*   **Lógica de Luminância RGB:** O parser interpreta as linhas escuras usando a fórmula de luminância ocular:
+    $$\text{Luminância} = 0.299R + 0.587G + 0.114B$$
+    *   Pixels abaixo da sensibilidade configurada (**Threshold de Sensibilidade**) são transformados instantaneamente em barreiras de obstáculos de simulação.
+*   **Material e Sensibilidade:** O usuário pode configurar qual material físico as linhas detectadas representam (concreto, tijolo, madeira, vidro) e reajustar o limiar para afinar a detecção de paredes finas ou grossas.
+
+### 4. Controle Avançado de Opacidade & Estilo
+*   **Sliders Independentes:** 
+    *   *Opacidade da Planta:* Modula a intensidade do desenho original da planta de arquitetura de fundo (portas, móveis, textos).
+    *   *Opacidade de Obstáculos:* Altera o contraste visual das paredes sólidas da simulação.
+    *   *Opacidade de Sinal:* Controla a presença do gradiente do mapa de calor de propagação das ondas.
+*   **Filtro Bilinear:** Permite suavizar o mapeamento gráfico das paredes, entregando um contorno visual elegante, livre de degraus de pixel.
+
+### 5. Área Reativa Drag-and-Drop
+*   Uploader reativo que aceita arrastar e soltar arquivos de imagem (`.png`, `.jpg`, `.svg`) com miniatura de pré-visualização integrada e feedback de carregamento.
+
+---
+
 ## 🔬 Arquitetura do Simulador e Formulação Física
 
 O simulador implementa uma abordagem híbrida de alta tecnologia para manter simulações físico-visuais fluidas no navegador sem sobrecarregar o processador do usuário:
