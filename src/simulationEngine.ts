@@ -26,6 +26,28 @@ export class SimulationEngine {
   public suggestedRouterPos: { x: number; y: number; score: number } | null = null;
   private boundaryPadding = 15; // Absorbing Boundary Layer thickness
 
+  // Custom Floorplan Settings
+  public backgroundImage: HTMLImageElement | HTMLCanvasElement | null = null;
+  public backgroundOpacity = 0.5;
+  public wallOpacity = 0.7;
+  public signalOpacity = 0.6;
+  public smoothRendering = true;
+  
+  // Blueprint parsing mode
+  public lineMode = false;
+  public lineThreshold = 150;
+  public invertLineMode = false;
+  public blueprintMaterial: MaterialType = 'concrete';
+
+  // 2-Point Calibration Guide
+  public isCalibrating = false;
+  public calibrationStart: { x: number; y: number } | null = null;
+  public calibrationEnd: { x: number; y: number } | null = null;
+
+  // Offscreen canvas for double-buffered rendering
+  private offscreenCanvas: HTMLCanvasElement | null = null;
+  private offscreenCtx: CanvasRenderingContext2D | null = null;
+
   constructor(width = 200, height = 130) {
     this.width = width;
     this.height = height;
@@ -363,6 +385,14 @@ export class SimulationEngine {
         if (a < 65) {
           // Highly transparent is treated as air
           finalMaterial = 'air';
+        } else if (this.lineMode) {
+          // Blueprint monocromatic mode: parse dark pixels as walls
+          const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
+          const isWall = this.invertLineMode 
+            ? (luminance > this.lineThreshold)
+            : (luminance < this.lineThreshold);
+          
+          finalMaterial = isWall ? this.blueprintMaterial : 'air';
         } else {
           // Calculate Euclidean distances to canonical colors
           // 1. Red: Wood - rgb(255, 0, 0)
@@ -404,6 +434,7 @@ export class SimulationEngine {
   // Generate Procedural Presets (Apartamento, Big House, or Office Divisórias)
   public loadProceduralPreset(presetId: 'apartment' | 'house' | 'office' | 'empty'): void {
     this.resetSimulationState();
+    this.backgroundImage = null; // Clear background image on preset change
     const w = this.width;
     const h = this.height;
 
@@ -766,8 +797,18 @@ export class SimulationEngine {
     const w = this.width;
     const h = this.height;
 
-    // Create an internal ImageData to write pixels directly and fast
-    const imgData = ctx.createImageData(w, h);
+    const isHighRes = ctx.canvas.width > w;
+    const targetScale = isHighRes ? ctx.canvas.width / w : 1.0;
+
+    // 1. Create or reuse offscreen canvas for rendering the simulation grid
+    if (!this.offscreenCanvas) {
+      this.offscreenCanvas = document.createElement('canvas');
+      this.offscreenCanvas.width = w;
+      this.offscreenCanvas.height = h;
+      this.offscreenCtx = this.offscreenCanvas.getContext('2d');
+    }
+
+    const imgData = this.offscreenCtx!.createImageData(w, h);
     const d = imgData.data;
 
     // Heatmap color mapper helper
@@ -842,9 +883,14 @@ export class SimulationEngine {
         let r_base = 12; // Beautiful deep space grid base
         let g_base = 12;
         let b_base = 18;
-        let opacity_base = 255;
-
+        
         const isWall = obs !== this.airCode;
+        let opacity_base = 255;
+        if (this.backgroundImage) {
+          opacity_base = isWall 
+            ? Math.floor(this.wallOpacity * 255) 
+            : Math.floor(this.signalOpacity * 255);
+        }
         if (isWall) {
           const matType = this.getMaterialFromCode(obs);
           const matProps = MATERIALS[matType];
@@ -955,8 +1001,32 @@ export class SimulationEngine {
       }
     }
 
-    // Put image data back to Canvas
-    ctx.putImageData(imgData, 0, 0);
+    // Write buffer to offscreen canvas
+    this.offscreenCtx!.putImageData(imgData, 0, 0);
+
+    // Draw to destination canvas
+    if (isHighRes) {
+      ctx.save();
+      if (this.backgroundImage) {
+        ctx.save();
+        ctx.globalAlpha = this.backgroundOpacity;
+        ctx.drawImage(this.backgroundImage, 0, 0, ctx.canvas.width, ctx.canvas.height);
+        ctx.restore();
+      } else {
+        ctx.fillStyle = '#0c0c12';
+        ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+      }
+      ctx.imageSmoothingEnabled = this.smoothRendering;
+      ctx.drawImage(this.offscreenCanvas, 0, 0, ctx.canvas.width, ctx.canvas.height);
+      ctx.restore();
+      
+      // Save state for vector scale operations
+      ctx.save();
+      ctx.scale(targetScale, targetScale);
+    } else {
+      ctx.putImageData(imgData, 0, 0);
+      ctx.save(); // Dummy save to match restore
+    }
 
     // 2.5 Draw a subtle dotted rectangle showing the physical usable boundaries of the FDTD workspace (excluding the absorbing PML boundary)
     ctx.save();
@@ -1195,6 +1265,74 @@ export class SimulationEngine {
         ctx.restore();
       });
     }
+
+    // Draw visual scale bar (ruler) in 200x130 coordinate space (it will auto-scale)
+    ctx.save();
+    let scaleDistance = 5;
+    if (this.gridScale <= 10) scaleDistance = 2;
+    else if (this.gridScale <= 25) scaleDistance = 5;
+    else scaleDistance = 10;
+
+    const scaleBarWidth = (scaleDistance * 200) / this.gridScale;
+    const startX = 180 - scaleBarWidth;
+    const endX = 180;
+    const barY = 112;
+
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.95)';
+    ctx.shadowBlur = 2.0;
+    ctx.shadowOffsetX = 0.5;
+    ctx.shadowOffsetY = 0.5;
+
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 0.75;
+    ctx.beginPath();
+    ctx.moveTo(startX, barY - 1.5);
+    ctx.lineTo(startX, barY);
+    ctx.lineTo(endX, barY);
+    ctx.lineTo(endX, barY - 1.5);
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 3.8px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`${scaleDistance}m`, startX + scaleBarWidth / 2, barY - 2.5);
+    ctx.restore();
+
+    // Draw Calibration Line visual guide
+    if (this.isCalibrating && this.calibrationStart && this.calibrationEnd) {
+      ctx.save();
+      ctx.strokeStyle = '#f59e0b'; // amber color
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.moveTo(this.calibrationStart.x, this.calibrationStart.y);
+      ctx.lineTo(this.calibrationEnd.x, this.calibrationEnd.y);
+      ctx.stroke();
+
+      ctx.fillStyle = '#f59e0b';
+      ctx.beginPath();
+      ctx.arc(this.calibrationStart.x, this.calibrationStart.y, 1.5, 0, Math.PI * 2);
+      ctx.arc(this.calibrationEnd.x, this.calibrationEnd.y, 1.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      const dx = this.calibrationEnd.x - this.calibrationStart.x;
+      const dy = this.calibrationEnd.y - this.calibrationStart.y;
+      const distCells = Math.hypot(dx, dy);
+      
+      ctx.font = 'bold 3.8px sans-serif';
+      ctx.fillStyle = '#fcd34d';
+      ctx.textAlign = 'center';
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.95)';
+      ctx.shadowBlur = 3.0;
+      ctx.fillText(
+        `Calibrando: ${distCells.toFixed(1)} células`,
+        (this.calibrationStart.x + this.calibrationEnd.x) / 2,
+        (this.calibrationStart.y + this.calibrationEnd.y) / 2 - 3
+      );
+      ctx.restore();
+    }
+
+    // Restore the high-res scale context or dummy save
+    ctx.restore();
   }
 
   // Suggest the absolute best location to place a router based on maximum coverage of air cells.

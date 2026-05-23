@@ -28,7 +28,8 @@ import {
   Trophy,
   Sparkles,
   X,
-  Smartphone
+  Smartphone,
+  Ruler
 } from 'lucide-react';
 
 import { 
@@ -138,6 +139,26 @@ export default function App() {
   // Counter to force dynamic floating panels remount/alignment reset
   const [resetCounter, setResetCounter] = useState<number>(0);
 
+  // Enhanced custom floorplan states
+  const [customFloorplanUrl, setCustomFloorplanUrl] = useState<string | null>(null);
+  const [floorplanOpacity, setFloorplanOpacity] = useState<number>(0.5);
+  const [wallOpacity, setWallOpacity] = useState<number>(0.7);
+  const [signalOpacity, setSignalOpacity] = useState<number>(0.6);
+  const [smoothRendering, setSmoothRendering] = useState<boolean>(true);
+
+  // Blueprint parsing mode states
+  const [lineMode, setLineMode] = useState<boolean>(false);
+  const [lineThreshold, setLineThreshold] = useState<number>(150);
+  const [invertLineMode, setInvertLineMode] = useState<boolean>(false);
+  const [blueprintMaterial, setBlueprintMaterial] = useState<MaterialType>('concrete');
+
+  // 2-point scale calibration states
+  const [isCalibrating, setIsCalibrating] = useState<boolean>(false);
+  const [calibrationStartPoint, setCalibrationStartPoint] = useState<{ x: number; y: number } | null>(null);
+  const [calibrationEndPoint, setCalibrationEndPoint] = useState<{ x: number; y: number } | null>(null);
+  const [showCalibrationModal, setShowCalibrationModal] = useState<boolean>(false);
+  const [calibrationRealDistance, setCalibrationRealDistance] = useState<string>('5');
+
   // Hover signal inspector state
   const [hoverInfo, setHoverInfo] = useState<{ x: number; y: number; db: number; material: string } | null>(null);
 
@@ -169,6 +190,97 @@ export default function App() {
       return () => clearTimeout(timer);
     }
   }, [toast]);
+
+  // Reprocess physics of floorplan when line-mode configurations change
+  const reprocessFloorplanPhysics = () => {
+    const engine = engineRef.current;
+    if (!engine || !engine.backgroundImage) return;
+
+    const offscreenCanvas = document.createElement('canvas');
+    offscreenCanvas.width = 200;
+    offscreenCanvas.height = 130;
+    const oCtx = offscreenCanvas.getContext('2d');
+    if (!oCtx) return;
+
+    oCtx.drawImage(engine.backgroundImage as HTMLImageElement, 0, 0, 200, 130);
+    const imgData = oCtx.getImageData(0, 0, 200, 130);
+
+    engine.lineMode = lineMode;
+    engine.lineThreshold = lineThreshold;
+    engine.invertLineMode = invertLineMode;
+    engine.blueprintMaterial = blueprintMaterial;
+
+    engine.loadFromFloorPlanData(imgData);
+
+    triggerCanvasRender();
+    setStats(engine.getSimulationStats());
+  };
+
+  useEffect(() => {
+    reprocessFloorplanPhysics();
+  }, [lineMode, lineThreshold, invertLineMode, blueprintMaterial]);
+
+  // Synchronize options to physics engine
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (engine) {
+      engine.backgroundOpacity = floorplanOpacity;
+      engine.wallOpacity = wallOpacity;
+      engine.signalOpacity = signalOpacity;
+      engine.smoothRendering = smoothRendering;
+      engine.lineMode = lineMode;
+      engine.lineThreshold = lineThreshold;
+      engine.invertLineMode = invertLineMode;
+      engine.blueprintMaterial = blueprintMaterial;
+      engine.isCalibrating = isCalibrating;
+      
+      triggerCanvasRender();
+    }
+  }, [floorplanOpacity, wallOpacity, signalOpacity, smoothRendering, lineMode, lineThreshold, invertLineMode, blueprintMaterial, isCalibrating]);
+
+  const handleConfirmCalibration = () => {
+    if (!calibrationStartPoint || !calibrationEndPoint) return;
+
+    const dx = calibrationEndPoint.x - calibrationStartPoint.x;
+    const dy = calibrationEndPoint.y - calibrationStartPoint.y;
+    const distCells = Math.hypot(dx, dy);
+
+    const realDist = parseFloat(calibrationRealDistance);
+    if (!isNaN(realDist) && realDist > 0 && distCells > 0) {
+      const calculatedScale = Math.round((200 * realDist) / distCells);
+      const finalScale = Math.max(6, Math.min(100, calculatedScale));
+      setGridScale(finalScale);
+      
+      setToast({
+        message: `📏 Escala calibrada com sucesso! A largura da planta agora é de ${finalScale}m (${(finalScale / 200).toFixed(3)}m por célula).`,
+        type: 'success'
+      });
+    }
+
+    setIsCalibrating(false);
+    setCalibrationStartPoint(null);
+    setCalibrationEndPoint(null);
+    setShowCalibrationModal(false);
+    if (engineRef.current) {
+      engineRef.current.isCalibrating = false;
+      engineRef.current.calibrationStart = null;
+      engineRef.current.calibrationEnd = null;
+    }
+    triggerCanvasRender();
+  };
+
+  const handleCancelCalibration = () => {
+    setIsCalibrating(false);
+    setCalibrationStartPoint(null);
+    setCalibrationEndPoint(null);
+    setShowCalibrationModal(false);
+    if (engineRef.current) {
+      engineRef.current.isCalibrating = false;
+      engineRef.current.calibrationStart = null;
+      engineRef.current.calibrationEnd = null;
+    }
+    triggerCanvasRender();
+  };
 
   const handleExportProject = () => {
     try {
@@ -649,6 +761,11 @@ export default function App() {
     reader.onload = (event) => {
       const img = new Image();
       img.onload = () => {
+        if (engineRef.current) {
+          engineRef.current.backgroundImage = img;
+        }
+        setCustomFloorplanUrl(event.target?.result as string);
+
         // Create an offscreen canvas to scale and sample pixel colors
         const offscreenCanvas = document.createElement('canvas');
         offscreenCanvas.width = 200;
@@ -830,6 +947,17 @@ export default function App() {
     const coords = getGridCoordsFromEvent(e);
     if (!coords) return;
 
+    if (isCalibrating) {
+      setCalibrationStartPoint(coords);
+      setCalibrationEndPoint(coords);
+      if (engineRef.current) {
+        engineRef.current.calibrationStart = coords;
+        engineRef.current.calibrationEnd = coords;
+      }
+      setIsDrawing(true);
+      return;
+    }
+
     if (selectedTool === 'move') {
       const clickedClient = findClientNear(coords.x, coords.y);
       if (clickedClient) {
@@ -889,6 +1017,15 @@ export default function App() {
       }
     }
 
+    if (isCalibrating && isDrawing && calibrationStartPoint) {
+      setCalibrationEndPoint(coords);
+      if (engineRef.current) {
+        engineRef.current.calibrationEnd = coords;
+      }
+      triggerCanvasRender();
+      return;
+    }
+
     if (isDraggingClient && draggingClientId) {
       handleMoveClientTo(draggingClientId, coords.x, coords.y);
       return;
@@ -916,6 +1053,25 @@ export default function App() {
       return;
     }
 
+    if (isCalibrating) {
+      if (isDrawing && calibrationStartPoint && calibrationEndPoint) {
+        setIsDrawing(false);
+        const dist = Math.hypot(calibrationEndPoint.x - calibrationStartPoint.x, calibrationEndPoint.y - calibrationStartPoint.y);
+        if (dist > 3) {
+          setShowCalibrationModal(true);
+        } else {
+          setCalibrationStartPoint(null);
+          setCalibrationEndPoint(null);
+          if (engineRef.current) {
+            engineRef.current.calibrationStart = null;
+            engineRef.current.calibrationEnd = null;
+          }
+          setToast({ message: '⚠️ Arraste uma linha mais longa para realizar a calibração.', type: 'info' });
+        }
+      }
+      return;
+    }
+
     if (!isDrawing || !drawStart || !drawEnd) return;
     setIsDrawing(false);
 
@@ -934,6 +1090,17 @@ export default function App() {
   const handleCanvasTouchStart = (e: React.TouchEvent<HTMLCanvasElement>) => {
     const coords = getGridCoordsFromEvent(e);
     if (!coords) return;
+
+    if (isCalibrating) {
+      setCalibrationStartPoint(coords);
+      setCalibrationEndPoint(coords);
+      if (engineRef.current) {
+        engineRef.current.calibrationStart = coords;
+        engineRef.current.calibrationEnd = coords;
+      }
+      setIsDrawing(true);
+      return;
+    }
 
     if (selectedTool === 'move') {
       const clickedClient = findClientNear(coords.x, coords.y);
@@ -964,6 +1131,15 @@ export default function App() {
     const coords = getGridCoordsFromEvent(e);
     if (!coords) return;
 
+    if (isCalibrating && isDrawing && calibrationStartPoint) {
+      setCalibrationEndPoint(coords);
+      if (engineRef.current) {
+        engineRef.current.calibrationEnd = coords;
+      }
+      triggerCanvasRender();
+      return;
+    }
+
     if (isDraggingClient && draggingClientId) {
       handleMoveClientTo(draggingClientId, coords.x, coords.y);
       return;
@@ -988,6 +1164,25 @@ export default function App() {
     if (isDraggingRouter) {
       setIsDraggingRouter(false);
       setDraggingRouterId(null);
+      return;
+    }
+
+    if (isCalibrating) {
+      if (isDrawing && calibrationStartPoint && calibrationEndPoint) {
+        setIsDrawing(false);
+        const dist = Math.hypot(calibrationEndPoint.x - calibrationStartPoint.x, calibrationEndPoint.y - calibrationStartPoint.y);
+        if (dist > 3) {
+          setShowCalibrationModal(true);
+        } else {
+          setCalibrationStartPoint(null);
+          setCalibrationEndPoint(null);
+          if (engineRef.current) {
+            engineRef.current.calibrationStart = null;
+            engineRef.current.calibrationEnd = null;
+          }
+          setToast({ message: '⚠️ Arraste uma linha mais longa para realizar a calibração.', type: 'info' });
+        }
+      }
       return;
     }
 
@@ -1103,6 +1298,8 @@ export default function App() {
   const handleClearWallsAll = () => {
     engineRef.current?.resetSimulationState();
     setSelectedPreset('empty');
+    setCustomFloorplanUrl(null);
+    setCustomFloorplanName(null);
     setRouters([]);
     setSelectedRouterId(null);
     setClients([]);
@@ -1651,8 +1848,8 @@ export default function App() {
               <canvas
                 id="simulation-physics-canvas"
                 ref={canvasRef}
-                width={200}
-                height={130}
+                width={800}
+                height={520}
                 style={{
                   width: '800px',
                   height: '520px',
@@ -2458,50 +2655,227 @@ export default function App() {
                 {/* 5. floor plan uploader and settings */}
                 {panel.id === 'floorplan' && (
                   <div className="space-y-3.5">
-                    <span className="text-[11px] text-slate-400 block leading-relaxed">
-                      Envie uma imagem JPG, PNG ou SVG. Use cores primárias para desenhar os compartimentos, e nós calibraremos os obstáculos na física ideal:
-                    </span>
-                    
-                    <label className="flex flex-col items-center justify-center border border-dashed border-slate-700 hover:border-blue-600 bg-slate-950/60 p-4 cursor-pointer transition rounded-xl relative group">
-                      <input 
-                        type="file" 
-                        accept="image/*" 
-                        onChange={handleFileUpload} 
-                        className="hidden" 
-                      />
-                      {loadingFile ? (
-                        <div className="flex items-center gap-2 font-medium text-xs text-blue-400">
-                          <RefreshCw size={14} className="animate-spin" />
-                          Atualizando física...
+                    {/* Thumbnail Preview and Drag-and-Drop */}
+                    <div className="relative group">
+                      {customFloorplanUrl ? (
+                        <div className="relative w-full h-32 rounded-xl overflow-hidden border border-slate-700 bg-slate-950 flex items-center justify-center">
+                          <img
+                            src={customFloorplanUrl}
+                            alt="Planta Baixa Carregada"
+                            className="w-full h-full object-contain opacity-80"
+                          />
+                          <div className="absolute inset-0 bg-slate-950/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-all duration-200 backdrop-blur-xs">
+                            <label className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 rounded-lg text-white font-bold text-[10px] cursor-pointer flex items-center gap-1 shadow-lg">
+                              <Upload size={10} />
+                              Alterar Imagem
+                              <input 
+                                type="file" 
+                                accept="image/*" 
+                                onChange={handleFileUpload} 
+                                className="hidden" 
+                              />
+                            </label>
+                          </div>
+                          <span className="absolute bottom-2 left-2 bg-slate-950/80 px-2 py-0.5 rounded text-[8px] font-mono text-slate-400 border border-slate-800 truncate max-w-[80%]">
+                            {customFloorplanName}
+                          </span>
                         </div>
                       ) : (
-                        <div className="text-center">
-                          <Upload size={16} className="text-slate-500 mx-auto mb-1 group-hover:text-blue-400 transition" />
-                          <span className="text-xs font-semibold block text-slate-300 group-hover:text-white transition">Carregar Planta</span>
-                          <span className="text-[9px] text-slate-650 mt-0.5 block">Substitui obstáculos ativos</span>
-                        </div>
+                        <label className="flex flex-col items-center justify-center border border-dashed border-slate-700 hover:border-blue-600 bg-slate-950/60 p-5 cursor-pointer transition rounded-xl relative group">
+                          <input 
+                            type="file" 
+                            accept="image/*" 
+                            onChange={handleFileUpload} 
+                            className="hidden" 
+                          />
+                          {loadingFile ? (
+                            <div className="flex items-center gap-2 font-medium text-xs text-blue-400">
+                              <RefreshCw size={14} className="animate-spin" />
+                              Processando planta...
+                            </div>
+                          ) : (
+                            <div className="text-center">
+                              <Upload size={18} className="text-slate-500 mx-auto mb-1 group-hover:text-blue-400 transition" />
+                              <span className="text-xs font-semibold block text-slate-300 group-hover:text-white transition">Carregar Planta</span>
+                              <span className="text-[9px] text-slate-500 mt-0.5 block">JPG, PNG ou SVG</span>
+                            </div>
+                          )}
+                        </label>
                       )}
-                    </label>
-
-                    {/* Scale Calibration */}
-                    <div>
-                      <div className="flex justify-between items-center text-xs font-semibold text-slate-400 mb-1.5">
-                        <span>Largura da Planta (Escala):</span>
-                        <span className="text-blue-400 font-mono font-bold">{gridScale}m</span>
-                      </div>
-                      <input
-                        type="range"
-                        min="6"
-                        max="40"
-                        step="2"
-                        value={gridScale}
-                        onChange={(e) => setGridScale(Number(e.target.value))}
-                        className="w-full h-1 bg-slate-850 rounded accent-blue-500 cursor-pointer"
-                      />
                     </div>
 
+                    {/* Scale Calibration controls */}
+                    <div className="bg-slate-900/40 p-2.5 rounded-xl border border-slate-800 space-y-2">
+                      <div className="flex justify-between items-center text-xs font-semibold text-slate-400">
+                        <span>Calibração de Escala:</span>
+                        <span className="text-blue-400 font-mono font-bold">{gridScale}m</span>
+                      </div>
+                      
+                      <div className="flex gap-2">
+                        <button
+                          onClick={() => {
+                            setIsCalibrating(!isCalibrating);
+                            if (!isCalibrating) {
+                              setToast({
+                                message: '📏 Clique e arraste uma linha na planta baixa (ex: uma porta ou parede conhecida) para calibrar a escala.',
+                                type: 'info'
+                              });
+                            }
+                          }}
+                          className={`flex-1 py-1.5 rounded-lg text-[10px] font-bold flex items-center justify-center gap-1 transition ${
+                            isCalibrating 
+                              ? 'bg-amber-650 hover:bg-amber-500 text-white animate-pulse' 
+                              : 'bg-slate-800 hover:bg-slate-750 text-slate-300 hover:text-white border border-slate-750'
+                          }`}
+                        >
+                          <Ruler size={11} />
+                          {isCalibrating ? 'Cancelando Calibração...' : 'Calibrar por 2 Pontos'}
+                        </button>
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex justify-between items-center text-[10px] text-slate-500 font-semibold">
+                          <span>Largura Manual:</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="6"
+                          max="40"
+                          step="2"
+                          value={gridScale}
+                          onChange={(e) => setGridScale(Number(e.target.value))}
+                          className="w-full h-1 bg-slate-800 rounded accent-blue-500 cursor-pointer"
+                          disabled={isCalibrating}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Image Opacity Settings (Visible only when custom image uploaded) */}
+                    {customFloorplanUrl && (
+                      <div className="bg-slate-900/40 p-2.5 rounded-xl border border-slate-800 space-y-2.5">
+                        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Estilo & Visibilidade</span>
+                        
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[10px] text-slate-400">
+                            <span>Opacidade da Planta:</span>
+                            <span className="font-mono text-white">{Math.round(floorplanOpacity * 100)}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min="0"
+                            max="1"
+                            step="0.05"
+                            value={floorplanOpacity}
+                            onChange={(e) => setFloorplanOpacity(Number(e.target.value))}
+                            className="w-full h-1 bg-slate-800 rounded accent-blue-500 cursor-pointer"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[10px] text-slate-400">
+                            <span>Visibilidade de Sinal:</span>
+                            <span className="font-mono text-white">{Math.round(signalOpacity * 100)}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min="0.1"
+                            max="1"
+                            step="0.05"
+                            value={signalOpacity}
+                            onChange={(e) => setSignalOpacity(Number(e.target.value))}
+                            className="w-full h-1 bg-slate-800 rounded accent-blue-500 cursor-pointer"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[10px] text-slate-400">
+                            <span>Opacidade de Obstáculos:</span>
+                            <span className="font-mono text-white">{Math.round(wallOpacity * 100)}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min="0"
+                            max="1"
+                            step="0.05"
+                            value={wallOpacity}
+                            onChange={(e) => setWallOpacity(Number(e.target.value))}
+                            className="w-full h-1 bg-slate-800 rounded accent-blue-500 cursor-pointer"
+                          />
+                        </div>
+
+                        <label className="flex items-center gap-2 cursor-pointer pt-1">
+                          <input
+                            type="checkbox"
+                            checked={smoothRendering}
+                            onChange={(e) => setSmoothRendering(e.target.checked)}
+                            className="rounded border-slate-700 bg-slate-950 text-blue-600 focus:ring-0 focus:ring-offset-0 cursor-pointer w-3.5 h-3.5"
+                          />
+                          <span className="text-[10px] text-slate-300 font-semibold selection:bg-transparent">Suavizar Desenho (Bilinear)</span>
+                        </label>
+                      </div>
+                    )}
+
+                    {/* Blueprint/Monochrome Conversion Mode settings */}
+                    {customFloorplanUrl && (
+                      <div className="bg-slate-900/40 p-2.5 rounded-xl border border-slate-800 space-y-2.5">
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={lineMode}
+                            onChange={(e) => setLineMode(e.target.checked)}
+                            className="rounded border-slate-700 bg-slate-950 text-blue-600 focus:ring-0 focus:ring-offset-0 cursor-pointer w-3.5 h-3.5"
+                          />
+                          <span className="text-[10px] text-slate-200 font-bold uppercase tracking-wider block">Modo Blueprint (Converter Linhas)</span>
+                        </label>
+
+                        {lineMode && (
+                          <div className="space-y-2.5 pt-1.5 border-t border-slate-800/80">
+                            <div className="space-y-1">
+                              <label className="text-[9px] font-bold text-slate-500 uppercase tracking-wider block">Material Mapeado:</label>
+                              <select
+                                value={blueprintMaterial}
+                                onChange={(e) => setBlueprintMaterial(e.target.value as MaterialType)}
+                                className="w-full bg-slate-950 border border-slate-850 rounded-lg px-2.5 py-1 text-[10px] text-slate-200 focus:outline-none"
+                              >
+                                <option value="concrete">Concreto (Muito Forte)</option>
+                                <option value="brick">Tijolo (Médio)</option>
+                                <option value="wood">Madeira (Forte)</option>
+                                <option value="glass">Vidro (Fraco)</option>
+                              </select>
+                            </div>
+
+                            <div className="space-y-1">
+                              <div className="flex justify-between text-[9px] font-bold text-slate-500 uppercase tracking-wider">
+                                <span>Sensibilidade de Linha:</span>
+                                <span className="font-mono text-blue-400 font-bold">{lineThreshold}</span>
+                              </div>
+                              <input
+                                type="range"
+                                min="30"
+                                max="230"
+                                step="5"
+                                value={lineThreshold}
+                                onChange={(e) => setLineThreshold(Number(e.target.value))}
+                                className="w-full h-1 bg-slate-800 rounded accent-blue-500 cursor-pointer"
+                              />
+                            </div>
+
+                            <label className="flex items-center gap-2 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={invertLineMode}
+                                onChange={(e) => setInvertLineMode(e.target.checked)}
+                                className="rounded border-slate-700 bg-slate-950 text-blue-600 focus:ring-0 focus:ring-offset-0 cursor-pointer w-3 h-3"
+                              />
+                              <span className="text-[9px] text-slate-400 font-semibold">Inverter cores de detecção</span>
+                            </label>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     <p className="text-[9px] text-slate-500 bg-slate-950/40 p-2 rounded border border-slate-800">
-                      <strong>Dica de Wi-Fi real:</strong> Paredes paralelas a transmissões sofrem muito mais perigo de recepção pois a espessura efetiva do canal aumenta de acordo com o cosseno do ângulo incidente (Fisiologia Wave attenuation).
+                      <strong>Dica de calibração:</strong> A régua no canto inferior direito do simulador reflete o tamanho real do ambiente atualizado dinamicamente.
                     </p>
                   </div>
                 )}
@@ -2820,6 +3194,63 @@ export default function App() {
           }`} />
           <span className="text-zinc-200">{toast.message}</span>
           <button onClick={() => setToast(null)} className="ml-2 hover:text-white text-zinc-500 font-bold transition">×</button>
+        </div>
+      )}
+
+      {/* SCALE CALIBRATION POPUP MODAL */}
+      {showCalibrationModal && (
+        <div className="fixed inset-0 bg-slate-950/85 backdrop-blur-xs z-50 flex justify-center items-center p-4 overflow-y-auto pointer-events-auto">
+          <div className="bg-slate-900 rounded-2xl border border-slate-800 w-full max-w-sm flex flex-col shadow-2xl overflow-hidden">
+            <div className="bg-slate-950 px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Ruler className="text-amber-400" size={18} />
+                <h3 className="font-bold text-white text-sm">Calibrar Escala da Planta</h3>
+              </div>
+            </div>
+            <div className="p-5 space-y-4">
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Você traçou uma linha com <strong className="text-white font-mono">{
+                  (Math.hypot(
+                    calibrationEndPoint!.x - calibrationStartPoint!.x, 
+                    calibrationEndPoint!.y - calibrationStartPoint!.y
+                  )).toFixed(1)
+                } células</strong> de grade no mapa.
+              </p>
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+                  Qual o tamanho real desta linha em metros?
+                </label>
+                <div className="relative">
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0.5"
+                    max="100"
+                    value={calibrationRealDistance}
+                    onChange={(e) => setCalibrationRealDistance(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 hover:border-slate-700 focus:border-blue-500 rounded-xl px-3 py-2 text-sm text-white font-mono focus:outline-none transition"
+                    placeholder="Ex: 5"
+                    autoFocus
+                  />
+                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-500">metros</span>
+                </div>
+              </div>
+            </div>
+            <div className="bg-slate-950/60 px-5 py-3 border-t border-slate-800/80 flex justify-end gap-2 text-xs">
+              <button
+                onClick={handleCancelCalibration}
+                className="px-4 py-2 border border-slate-850 text-slate-400 hover:text-white rounded-xl hover:bg-slate-900 transition"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={handleConfirmCalibration}
+                className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-bold transition shadow-lg shadow-blue-950/20"
+              >
+                Confirmar
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
