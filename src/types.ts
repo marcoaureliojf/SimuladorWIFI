@@ -40,8 +40,8 @@ export const MATERIALS: Record<MaterialType, MaterialProperties> = {
     attenuation: 0.03,
     description: 'Atenuação moderada. Portas, painéis e móveis de madeira.',
     epsilon_r: 3.0,
-    conductivity: 0.01,
-    lossTangent: 0.02,
+    conductivity: 0.003,
+    lossTangent: 0.012,
     thickness: 0.05
   },
   glass: {
@@ -54,8 +54,8 @@ export const MATERIALS: Record<MaterialType, MaterialProperties> = {
     attenuation: 0.008,
     description: 'Baixa atenuação, mas causa forte reflexão e refração.',
     epsilon_r: 6.0,
-    conductivity: 0.005,
-    lossTangent: 0.01,
+    conductivity: 0.0015,
+    lossTangent: 0.008,
     thickness: 0.012
   },
   brick: {
@@ -68,8 +68,8 @@ export const MATERIALS: Record<MaterialType, MaterialProperties> = {
     attenuation: 0.09,
     description: 'Atenuação forte. Paredes externas e paredes internas estruturais.',
     epsilon_r: 4.4,
-    conductivity: 0.035,
-    lossTangent: 0.05,
+    conductivity: 0.018,
+    lossTangent: 0.035,
     thickness: 0.12
   },
   concrete: {
@@ -82,9 +82,30 @@ export const MATERIALS: Record<MaterialType, MaterialProperties> = {
     attenuation: 0.25,
     description: 'Atenuação altíssima. Colunas de concreto armado e vigas.',
     epsilon_r: 6.5,
-    conductivity: 0.15,
-    lossTangent: 0.12,
+    conductivity: 0.045,
+    lossTangent: 0.08,
     thickness: 0.20
+  }
+};
+
+export const getRealFrequencyValue = (band: '2.4GHz' | '5GHz', channel: number): number => {
+  if (band === '2.4GHz') {
+    // Standard Wi-Fi 2.4GHz channels: 1 (2.412 GHz), 6 (2.437 GHz), 11 (2.462 GHz)
+    if (channel === 1) return 2.412;
+    if (channel === 6) return 2.437;
+    if (channel === 11) return 2.462;
+    return 2.412 + (channel - 1) * 0.005;
+  } else {
+    // 5GHz channels: 36 (5.18 GHz), 40 (5.20 GHz), 44 (5.22 GHz), 48 (5.24 GHz), 149 (5.745 GHz), 153 (5.765 GHz), 157 (5.785 GHz), 161 (5.805 GHz)
+    if (channel === 36) return 5.180;
+    if (channel === 40) return 5.200;
+    if (channel === 44) return 5.220;
+    if (channel === 48) return 5.240;
+    if (channel === 149) return 5.745;
+    if (channel === 153) return 5.765;
+    if (channel === 157) return 5.785;
+    if (channel === 161) return 5.805;
+    return 5.180 + (channel - 36) * 0.020;
   }
 };
 

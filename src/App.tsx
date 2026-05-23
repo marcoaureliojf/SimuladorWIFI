@@ -39,7 +39,8 @@ import {
   ToolType, 
   VisualizationMode, 
   FloatingPanelState, 
-  SimulationStats 
+  SimulationStats,
+  getRealFrequencyValue
 } from './types';
 import { SimulationEngine } from './simulationEngine';
 import FloatingPanel from './components/FloatingPanel';
@@ -1362,7 +1363,7 @@ export default function App() {
                 <div className="mb-4">
                   <div className="flex justify-between items-center text-xs font-semibold mb-2">
                     <span className="text-slate-300">Potência de Saída do Roteador:</span>
-                    <span className="text-blue-400 font-mono">{(initialRouterPower * 100).toFixed(0)}% ({Math.round(10 * Math.log10(initialRouterPower) * 10) / 10} dBi)</span>
+                    <span className="text-blue-400 font-mono">{Math.round(initialRouterPower * 100)} mW ({Math.round(10 * Math.log10(initialRouterPower * 100))} dBm)</span>
                   </div>
                   <input
                     type="range"
@@ -1970,7 +1971,7 @@ export default function App() {
                                   <div>
                                     <div className="flex justify-between font-mono mb-1">
                                       <span className="text-zinc-400">Potência de Sinal:</span>
-                                      <span className="text-zinc-200 font-bold font-mono">{(src.power * 100).toFixed(0)}%</span>
+                                      <span className="text-zinc-200 font-bold font-mono">{Math.round(src.power * 100)} mW ({Math.round(10 * Math.log10(src.power * 100))} dBm)</span>
                                     </div>
                                     <input
                                       type="range"
@@ -2943,15 +2944,15 @@ export default function App() {
                       </tr>
                     </thead>
                     <tbody>
-                      {routers.map((r, idx) => (
+                       {routers.map((r, idx) => (
                         <tr key={r.id || idx} className="border-b border-slate-850 hover:bg-slate-950/20 print:border-neutral-200 print:text-neutral-800">
                           <td className="py-2 font-mono text-zinc-300 font-semibold flex items-center gap-1.5 print:text-neutral-800">
                             <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: r.color }} />
                             {r.name || `Ponto Wi-Fi #${idx+1}`} {!r.enabled && '(Inativo)'}
                           </td>
                           <td className="py-2">{r.frequencyBand || '5GHz'} (CH {r.channel || 36})</td>
-                          <td className="py-2 text-center font-mono">{(r.power || 0.5).toFixed(2)} W ({Math.round(10 * Math.log10(Math.max(0.01, r.power)) + 30)} dBm)</td>
-                          <td className="py-2 text-center font-mono">{r.frequency ? r.frequency.toFixed(2) : '5.18'} GHz</td>
+                          <td className="py-2 text-center font-mono">{(r.power * 0.1).toFixed(3)} W ({Math.round(10 * Math.log10(r.power * 105)) - 4} dBm)</td>
+                          <td className="py-2 text-center font-mono">{getRealFrequencyValue(r.frequencyBand || (r.frequency < 4.0 ? '2.4GHz' : '5GHz'), r.channel || (r.frequency < 4.0 ? 6 : 36)).toFixed(3)} GHz</td>
                           <td className="py-2 text-right font-mono text-zinc-400 print:text-neutral-600">{(r.ssids && r.ssids[0]) || `SSID_${r.frequencyBand}`}</td>
                         </tr>
                       ))}
@@ -3057,16 +3058,16 @@ export default function App() {
                       <div>• <strong className="text-white print:text-neutral-800">A_wall</strong>: Fator de atenuação cumulativa de barreiras {"($A_{\\text{wall}}$)"} cruzando o feixe incidente.</div>
                     </div>
 
-                     <p className="text-[10px] text-neutral-400 print:text-neutral-600 font-mono font-sans">
-                      Atenuações físicas calculadas dinamicamente com base nas propriedades eletromagnéticas (Equações Maxwellianas):
+                      <p className="text-[10px] text-neutral-400 print:text-neutral-600 font-mono font-sans">
+                      Atenuações físicas calculadas dinamicamente com base nas propriedades eletromagnéticas (Equações Maxwellianas e perdas dielétricas tangenciais):
                       <br />
-                      • Concreto: ε_r = 6.5, σ = 0.15 S/m, espessura = 0.20m (Perda aproximada: 18.0 dB/cel)
+                      • Concreto: ε_r = 6.5, σ = 0.045 S/m, espessura nominal = 0.20m (Perda por célula atravessada: ~5.5 dB)
                       <br />
-                      • Tijolo: ε_r = 4.4, σ = 0.035 S/m, espessura = 0.12m (Perda aproximada: 8.0 dB/cel)
+                      • Tijolo: ε_r = 4.4, σ = 0.018 S/m, espessura nominal = 0.12m (Perda por célula atravessada: ~2.5 dB)
                       <br />
-                      • Madeira: ε_r = 3.0, σ = 0.01 S/m, espessura = 0.05m (Perda aproximada: 3.0 dB/cel)
+                      • Madeira: ε_r = 3.0, σ = 0.003 S/m, espessura nominal = 0.05m (Perda por célula atravessada: ~0.8 dB)
                       <br />
-                      • Vidro: ε_r = 6.0, σ = 0.005 S/m, espessura = 0.012m (Perda aproximada: 0.5 dB/cel)
+                      • Vidro: ε_r = 6.0, σ = 0.0015 S/m, espessura nominal = 0.012m (Perda por célula atravessada: ~0.2 dB)
                     </p>
                   </div>
 

@@ -1,4 +1,4 @@
-import { MaterialType, MATERIALS, RouterSource, SimulationStats, VisualizationMode, ClientDevice } from './types';
+import { MaterialType, MATERIALS, RouterSource, SimulationStats, VisualizationMode, ClientDevice, getRealFrequencyValue } from './types';
 
 export class SimulationEngine {
   public width: number;
@@ -69,9 +69,9 @@ export class SimulationEngine {
         const matType = this.getMaterialFromCode(this.obstacle[idx]);
         const props = MATERIALS[matType];
 
-        // Base wave speed for material. Air maximum is c=0.5.
-        // We divide c by the material's refractive index.
-        const c = 0.52 / props.refractiveIndex;
+        // Derive electromagnetic refractive index strictly from real physical relative permittivity: n = sqrt(epsilon_r)
+        const refractiveIndex = props.epsilon_r > 1.0 ? Math.sqrt(props.epsilon_r) : 1.0;
+        const c = 0.52 / refractiveIndex;
         let cell_c_sq = c * c;
 
         // Base attenuation/damping for material
@@ -630,8 +630,10 @@ export class SimulationEngine {
   // Returns the DB attenuation of a single cell of the given material traversed at a specific frequency
   public getMaterialAttenuationRf(mat: MaterialType, freqGhz: number): number {
     const dbPerMeter = this.calculatePhysicalAttenuationDbPerMeter(mat, freqGhz);
-    const cellWidthMeters = this.gridScale / this.width;
-    return dbPerMeter * cellWidthMeters;
+    const props = MATERIALS[mat];
+    // Scale standard path-loss attenuation by the nominal architectural thickness of the material (e.g., 0.20m for concrete, 0.12m for brick)
+    const travelLength = props && props.thickness ? props.thickness : (this.gridScale / this.width);
+    return dbPerMeter * travelLength;
   }
 
   // Fast integer-based ray marching using DDA to trace wall attenuation
@@ -711,12 +713,14 @@ export class SimulationEngine {
           // Calibrate direct physical distance in meters (clamp to minimum 0.5m near AP core)
           const distance = Math.max(0.5, distCells * scale);
 
-          // Emitter frequency mapping: 5GHz centers at 5.18, 2.4GHz at 2.45
-          const is5G = router.frequencyBand === '5GHz' || router.frequency >= 4.0;
-          const freqGhz = is5G ? 5.18 : 2.45;
+          // Compute precise channel frequency using the official Wi-Fi channel spectrum mapping
+          const band = router.frequencyBand || (router.frequency < 4.0 ? '2.4GHz' : '5GHz');
+          const is5G = band === '5GHz';
+          const ch = router.channel || (is5G ? 36 : 6);
+          const freqGhz = getRealFrequencyValue(band, ch);
 
-          // Free-space base loss (adjusted to match correct dBm reference): 5GHz -> 54 dB, 2.4GHz -> 49 dB
-          const baseLoss = is5G ? 54.0 : 49.0;
+          // Calibrate standard free-space path loss (FSPL) at the first meter using Friis equation: FSPL(1m) = 20*log10(f_GHz) + 32.44 dB
+          const baseLoss = 20.0 * Math.log10(freqGhz) + 32.44;
 
           // Standard indoor path loss exponent (ITU-R P.1238, average partition load)
           const pathLossExponent = 2.4;
