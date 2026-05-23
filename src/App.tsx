@@ -320,8 +320,8 @@ export default function App() {
 
     // Create custom off-screen capturing canvas
     const tempCanvas = document.createElement('canvas');
-    tempCanvas.width = 400; // grid width scaled for crisp report PDF images
-    tempCanvas.height = 260; // grid height scaled
+    tempCanvas.width = 200; // Exact match to simulation grid width for flawless 1:1 pixel rendering
+    tempCanvas.height = 130; // Exact match to simulation grid height for flawless 1:1 pixel rendering
     const tempCtx = tempCanvas.getContext('2d');
     if (!tempCtx) return;
 
@@ -2980,7 +2980,7 @@ export default function App() {
                       <img 
                         src={reportWavesCapture} 
                         alt="Espectro do Campo de Ondas" 
-                        className="rounded-lg shadow border border-slate-800 print:border-neutral-300 max-w-full h-auto object-contain max-h-[180px]"
+                        className="w-full h-auto rounded-lg shadow border border-slate-800 print:border-neutral-300 object-contain"
                       />
                     ) : (
                       <div className="h-28 flex items-center justify-center text-xs text-slate-500 italic">
@@ -2996,7 +2996,7 @@ export default function App() {
                       <img 
                         src={reportHeatmapCapture} 
                         alt="Mapa Térmico de Cobertura" 
-                        className="rounded-lg shadow border border-slate-800 print:border-neutral-300 max-w-full h-auto object-contain max-h-[180px]"
+                        className="w-full h-auto rounded-lg shadow border border-slate-800 print:border-neutral-300 object-contain"
                       />
                     ) : (
                       <div className="h-28 flex items-center justify-center text-xs text-slate-500 italic">
