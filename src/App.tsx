@@ -27,13 +27,15 @@ import {
   Move,
   Trophy,
   Sparkles,
-  X
+  X,
+  Smartphone
 } from 'lucide-react';
 
 import { 
   MaterialType, 
   MATERIALS, 
   RouterSource, 
+  ClientDevice,
   ToolType, 
   VisualizationMode, 
   FloatingPanelState, 
@@ -98,6 +100,12 @@ export default function App() {
   // Interactive router management
   const [routers, setRouters] = useState<RouterSource[]>([]);
   const [selectedRouterId, setSelectedRouterId] = useState<string | null>(null);
+
+  // Interactive client management
+  const [clients, setClients] = useState<ClientDevice[]>([]);
+  const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
+  const [isDraggingClient, setIsDraggingClient] = useState<boolean>(false);
+  const [draggingClientId, setDraggingClientId] = useState<string | null>(null);
 
   // UI Panels states
   const [panels, setPanels] = useState<FloatingPanelState[]>(INITIAL_PANELS);
@@ -325,7 +333,9 @@ export default function App() {
       null,
       null,
       'concrete',
-      selectedRouterId
+      selectedRouterId,
+      clients,
+      selectedClientId
     );
     setReportWavesCapture(tempCanvas.toDataURL('image/png'));
 
@@ -338,7 +348,9 @@ export default function App() {
       null,
       null,
       'concrete',
-      selectedRouterId
+      selectedRouterId,
+      clients,
+      selectedClientId
     );
     setReportHeatmapCapture(tempCanvas.toDataURL('image/png'));
   };
@@ -498,7 +510,9 @@ export default function App() {
             drawStart,
             drawEnd,
             selectedMaterial,
-            selectedRouterId
+            selectedRouterId,
+            clients,
+            selectedClientId
           );
 
           // Periodically update statistics (approx every 30 frames for performance optimization)
@@ -527,7 +541,9 @@ export default function App() {
           drawStart,
           drawEnd,
           selectedMaterial,
-          selectedRouterId
+          selectedRouterId,
+          clients,
+          selectedClientId
         );
       }
     }
@@ -785,6 +801,19 @@ export default function App() {
       const newRouterList = [...routers, freshRouter];
       setRouters(newRouterList);
       setSelectedRouterId(newRouterId);
+    } else if (selectedTool === 'client') {
+      const newClientId = `client_${Date.now()}_${Math.floor(Math.random() * 1000000)}`;
+      const freshClient: ClientDevice = {
+        id: newClientId,
+        x: end.x,
+        y: end.y,
+        name: `Cliente Móvel #${clients.length + 1}`,
+        color: '#f59e0b'
+      };
+      setClients(prev => [...prev, freshClient]);
+      setSelectedClientId(newClientId);
+      setSelectedTool('move');
+      openAnalyzerPanelForClient(freshClient);
     } else {
       // Wood, glass, brick, concrete
       if (drawMode === 'rect') {
@@ -801,6 +830,15 @@ export default function App() {
     if (!coords) return;
 
     if (selectedTool === 'move') {
+      const clickedClient = findClientNear(coords.x, coords.y);
+      if (clickedClient) {
+        openAnalyzerPanelForClient(clickedClient);
+        setDraggingClientId(clickedClient.id);
+        setIsDraggingClient(true);
+        e.stopPropagation();
+        return;
+      }
+
       const clickedRouter = findRouterNear(coords.x, coords.y);
       if (clickedRouter) {
         setSelectedRouterId(clickedRouter.id);
@@ -850,6 +888,11 @@ export default function App() {
       }
     }
 
+    if (isDraggingClient && draggingClientId) {
+      handleMoveClientTo(draggingClientId, coords.x, coords.y);
+      return;
+    }
+
     if (isDraggingRouter && draggingRouterId) {
       handleMoveRouterTo(draggingRouterId, coords.x, coords.y);
       return;
@@ -860,6 +903,12 @@ export default function App() {
   };
 
   const handleCanvasMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (isDraggingClient) {
+      setIsDraggingClient(false);
+      setDraggingClientId(null);
+      return;
+    }
+
     if (isDraggingRouter) {
       setIsDraggingRouter(false);
       setDraggingRouterId(null);
@@ -886,6 +935,15 @@ export default function App() {
     if (!coords) return;
 
     if (selectedTool === 'move') {
+      const clickedClient = findClientNear(coords.x, coords.y);
+      if (clickedClient) {
+        openAnalyzerPanelForClient(clickedClient);
+        setDraggingClientId(clickedClient.id);
+        setIsDraggingClient(true);
+        e.stopPropagation();
+        return;
+      }
+
       const clickedRouter = findRouterNear(coords.x, coords.y);
       if (clickedRouter) {
         setSelectedRouterId(clickedRouter.id);
@@ -905,6 +963,11 @@ export default function App() {
     const coords = getGridCoordsFromEvent(e);
     if (!coords) return;
 
+    if (isDraggingClient && draggingClientId) {
+      handleMoveClientTo(draggingClientId, coords.x, coords.y);
+      return;
+    }
+
     if (isDraggingRouter && draggingRouterId) {
       handleMoveRouterTo(draggingRouterId, coords.x, coords.y);
       return;
@@ -915,6 +978,12 @@ export default function App() {
   };
 
   const handleCanvasTouchEnd = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    if (isDraggingClient) {
+      setIsDraggingClient(false);
+      setDraggingClientId(null);
+      return;
+    }
+
     if (isDraggingRouter) {
       setIsDraggingRouter(false);
       setDraggingRouterId(null);
@@ -960,6 +1029,70 @@ export default function App() {
     setSelectedTool('source');
   };
 
+  const handleAddClientHot = () => {
+    setSelectedTool('client');
+    setToast({
+      message: '📱 Clique em qualquer ponto livre do mapa para incluir um dispositivo do cliente eletrônico.',
+      type: 'info'
+    });
+  };
+
+  const findClientNear = (x: number, y: number): ClientDevice | null => {
+    if (clients.length === 0) return null;
+    let closest: ClientDevice | null = null;
+    let closestDist = 8; // selection radius in grid units
+    for (const c of clients) {
+      const d = Math.hypot(c.x - x, c.y - y);
+      if (d < closestDist) {
+        closest = c;
+        closestDist = d;
+      }
+    }
+    return closest;
+  };
+
+  const handleMoveClientTo = (clientId: string, x: number, y: number) => {
+    const px = Math.max(2, Math.min(197, x));
+    const py = Math.max(2, Math.min(127, y));
+
+    setClients(prev => prev.map(c => {
+      if (c.id === clientId) {
+        return { ...c, x: px, y: py };
+      }
+      return c;
+    }));
+  };
+
+  const openAnalyzerPanelForClient = (client: ClientDevice) => {
+    setSelectedClientId(client.id);
+
+    setPanels(prev => {
+      const exists = prev.some(p => p.id === 'analyzer');
+      if (exists) {
+        // Bring to front and unminimize
+        return prev.map(p => p.id === 'analyzer' ? { ...p, minimized: false, zIndex: highestZ + 1 } : p);
+      } else {
+        // Position it nicely in the workspace
+        return [
+          ...prev,
+          { id: 'analyzer', title: 'Analisador de Canal & Sinal', x: 455, y: 125, width: 310, minimized: false, zIndex: highestZ + 1 }
+        ];
+      }
+    });
+    setHighestZ(prev => prev + 1);
+  };
+
+  const getIntensityAt = (x: number, y: number): number => {
+    const engine = engineRef.current;
+    if (!engine) return -60;
+    const idx = y * 200 + x;
+    if (idx >= 0 && idx < 200 * 130) {
+      const rawIntensity = engine.heatmap[idx];
+      return Math.round(engine.valueToDb(rawIntensity));
+    }
+    return -95;
+  };
+
   // Clear elements actions
   const handleDrainField = () => {
     engineRef.current?.resetWaveField();
@@ -971,6 +1104,8 @@ export default function App() {
     setSelectedPreset('empty');
     setRouters([]);
     setSelectedRouterId(null);
+    setClients([]);
+    setSelectedClientId(null);
     triggerCanvasRender();
     setStats({
       coveragePercent: 100,
@@ -1423,6 +1558,21 @@ export default function App() {
                 <span className="hidden md:inline text-[11px]">+ Wifi</span>
               </button>
 
+              {/* Tool Option 2.5: Add Client Device */}
+              <button
+                id="tool-client"
+                onClick={handleAddClientHot}
+                className={`flex items-center gap-1 px-2.5 py-1 rounded text-xs font-bold transition ${
+                  selectedTool === 'client'
+                    ? 'bg-amber-600 text-white border border-amber-500'
+                    : 'bg-slate-800 text-amber-500 border border-slate-700 hover:bg-slate-700'
+                }`}
+                title="Clique no mapa para incluir um dispositivo móvel do cliente"
+              >
+                <Smartphone size={12} />
+                <span className="hidden md:inline text-[11px]">+ Cliente</span>
+              </button>
+
               {/* Tool Option 3: Eraser */}
               <button
                 id="tool-eraser"
@@ -1530,265 +1680,6 @@ export default function App() {
                   handleCanvasTouchEnd(e);
                 }}
               />
-
-              {/* FLOATING SIGNAL ANALYZER & INTERFERENCE TOOLTIP */}
-              {hoverInfo && (() => {
-                const activeRouters = routers.filter(r => r.enabled);
-                
-                if (activeRouters.length === 0) {
-                  return (
-                    <div
-                      style={{
-                        position: 'absolute',
-                        left: `${hoverInfo.x * 4}px`,
-                        top: `${hoverInfo.y * 4}px`,
-                        transform: hoverInfo.x > 140 ? 'translate(-104%, -50%)' : 'translate(12px, -50%)',
-                        zIndex: 50,
-                      }}
-                      className="bg-zinc-950/95 border border-zinc-800/60 backdrop-blur-md rounded-xl p-3 shadow-2xl text-[10px] text-zinc-400 w-72 pointer-events-none select-none flex flex-col gap-1.5"
-                    >
-                      <div className="flex justify-between items-center border-b border-zinc-900 pb-1.5">
-                        <span className="font-bold text-zinc-200">Analisador de Canal</span>
-                        <span className="font-mono text-[8.5px] text-zinc-500">X:{((hoverInfo.x * gridScale) / 200).toFixed(1)}m, Y:{((hoverInfo.y * gridScale) / 200).toFixed(1)}m</span>
-                      </div>
-                      <p className="text-zinc-500 italic text-[9px]">Nenhum roteador Wi-Fi ativado para análise de sinal e canal.</p>
-                    </div>
-                  );
-                }
-
-                const calculateRssiAt = (hx: number, hy: number, router: RouterSource) => {
-                  const scale = gridScale / 200;
-                  const dx = (router.x - hx) * scale;
-                  const dy = (router.y - hy) * scale;
-                  const distance = Math.max(0.6, Math.sqrt(dx * dx + dy * dy));
-
-                  // Uses an indoor Log-distance path loss model synced to standard home dimensions
-                  const is5G = router.frequencyBand === '5GHz';
-                  const baseLoss = is5G ? 54 : 49;
-                  const pathLossExponent = 2.4;
-                  const pathLoss = baseLoss + 10 * pathLossExponent * Math.log10(distance);
-                  const txPowerDb = 10 * Math.log10(Math.max(0.01, router.power)) + 30;
-
-                  let wallAttenuation = 0;
-                  const engine = engineRef.current;
-                  if (engine) {
-                    const steps = Math.max(Math.abs(router.x - hx), Math.abs(router.y - hy));
-                    const visited = new Set<number>();
-                    for (let i = 0; i <= steps; i++) {
-                      const t = steps === 0 ? 0 : i / steps;
-                      const px = Math.round(router.x + (hx - router.x) * t);
-                      const py = Math.round(router.y + (hy - router.y) * t);
-                      const idx = py * 200 + px;
-                      if (idx >= 0 && idx < 200 * 130) {
-                        if (visited.has(idx)) continue;
-                        visited.add(idx);
-                        const code = engine.obstacle[idx];
-                        if (code !== 0) {
-                          if (code === 1) wallAttenuation += 4.0;
-                          else if (code === 2) wallAttenuation += 2.0;
-                          else if (code === 3) wallAttenuation += 9.0;
-                          else if (code === 4) wallAttenuation += 16.0;
-                        }
-                      }
-                    }
-                  }
-
-                  const rssi = txPowerDb - pathLoss - wallAttenuation;
-                  return Math.max(-95, Math.min(-30, rssi));
-                };
-
-                // Generate estimated raw signal values inside local RF spectrum range
-                const estimatedSignals = activeRouters.map(r => {
-                  const estRssi = calculateRssiAt(hoverInfo.x, hoverInfo.y, r);
-                  return { router: r, estRssi };
-                });
-
-                // Sort descending to establish which router is physically dominant at this exact point
-                estimatedSignals.sort((a, b) => b.estRssi - a.estRssi);
-
-                // Anchor the absolute signal strength of the dominant router to the real physical FDTD solver
-                // This ensures perfect visual-simulation sync with no math mismatch under open spaces!
-                const primaryEst = estimatedSignals[0].estRssi;
-                const routerSignals = estimatedSignals.map((sig, sidx) => {
-                  let rssi = hoverInfo.db; // Strongest router matches physical solver perfectly
-                  if (sidx > 0) {
-                    // Other routers scale proportionally based on difference in estimated path loss from primary
-                    const diff = sig.estRssi - primaryEst;
-                    rssi = Math.max(-95, Math.min(-30, hoverInfo.db + diff));
-                  }
-                  return {
-                    router: sig.router,
-                    rssi: Math.round(rssi)
-                  };
-                });
-
-                const mainSignal = routerSignals[0];
-                const mainBand = mainSignal.router.frequencyBand || (mainSignal.router.frequency < 4.0 ? '2.4GHz' : '5GHz');
-                const mainCh = mainSignal.router.channel || (mainBand === '2.4GHz' ? 6 : 36);
-
-                const P_S = Math.pow(10, mainSignal.rssi / 10);
-
-                let p_co = 0;
-                let p_adj = 0;
-                let coChannelCount = 0;
-                let adjChannelCount = 0;
-
-                routerSignals.slice(1).forEach(sig => {
-                  const b = sig.router.frequencyBand || (sig.router.frequency < 4.0 ? '2.4GHz' : '5GHz');
-                  const ch = sig.router.channel || (b === '2.4GHz' ? 6 : 36);
-
-                  if (b === mainBand) {
-                    if (ch === mainCh) {
-                      p_co += Math.pow(10, sig.rssi / 10);
-                      coChannelCount++;
-                    } else if (mainBand === '2.4GHz' && Math.abs(ch - mainCh) < 5) {
-                      const overlapFactor = 1.0 - Math.abs(ch - mainCh) / 5;
-                      p_adj += Math.pow(10, sig.rssi / 10) * overlapFactor;
-                      adjChannelCount++;
-                    }
-                  }
-                });
-
-                const P_N = Math.pow(10, -95 / 10);
-                const totalInterferencePlusNoise = p_co + p_adj + P_N;
-                const sinrRatio = P_S / totalInterferencePlusNoise;
-                const sinr = 10 * Math.log10(sinrRatio);
-
-                const rssiFactor = Math.max(0.0, Math.min(1.0, (mainSignal.rssi - (-85)) / 55));
-                
-                let qualityMultiplier = 1.0;
-                if (sinr >= 25) qualityMultiplier = 1.0;
-                else if (sinr >= 12) qualityMultiplier = 0.4 + (sinr - 12) * (0.6 / 13);
-                else if (sinr >= 0) qualityMultiplier = 0.05 + sinr * (0.35 / 12);
-                else qualityMultiplier = 0.02;
-
-                const activeSharingCount = routerSignals.slice(1).filter(sig => {
-                  const b = sig.router.frequencyBand || (sig.router.frequency < 4.0 ? '2.4GHz' : '5GHz');
-                  const ch = sig.router.channel || (b === '2.4GHz' ? 6 : 36);
-                  return b === mainBand && ch === mainCh && sig.rssi >= -82;
-                }).length;
-
-                const airtimeMultiplier = 1 / (1 + activeSharingCount);
-                const efficiencyPercent = Math.round(rssiFactor * qualityMultiplier * airtimeMultiplier * 100);
-                const theoreticalMax = mainBand === '2.4GHz' ? 300 : 866;
-                const speedMbps = Math.round((efficiencyPercent / 100) * theoreticalMax);
-                const collisionRate = Math.round((1.0 - qualityMultiplier) * 100);
-
-                let rssiLabel = 'Excelente';
-                let rssiColor = 'text-emerald-400';
-                if (mainSignal.rssi < -80) { rssiLabel = 'Muito Fraco'; rssiColor = 'text-rose-500'; }
-                else if (mainSignal.rssi < -70) { rssiLabel = 'Regular / Ruim'; rssiColor = 'text-amber-500'; }
-                else if (mainSignal.rssi < -55) { rssiLabel = 'Bom / Confiável'; rssiColor = 'text-green-400'; }
-
-                let sinrLabel = 'Canal Limpo';
-                let sinrColor = 'text-emerald-400';
-                if (sinr < 5) { sinrLabel = 'Crítico / Congestionado'; sinrColor = 'text-rose-400 font-bold'; }
-                else if (sinr < 15) { sinrLabel = 'Moderado / Ruído'; sinrColor = 'text-amber-400'; }
-                else if (sinr < 25) { sinrLabel = 'Bom'; sinrColor = 'text-green-400'; }
-
-                return (
-                  <div
-                    style={{
-                      position: 'absolute',
-                      left: `${hoverInfo.x * 4}px`,
-                      top: `${hoverInfo.y * 4}px`,
-                      transform: hoverInfo.x > 140 ? 'translate(-104%, -50%)' : 'translate(12px, -50%)',
-                      zIndex: 50,
-                    }}
-                    className="bg-zinc-950/95 border border-zinc-805/80 backdrop-blur-md rounded-xl p-3 shadow-2xl text-[10px] text-zinc-300 w-72 pointer-events-none select-none flex flex-col gap-2.5"
-                  >
-                    <div className="flex justify-between items-start border-b border-zinc-900 pb-2">
-                      <div className="flex flex-col">
-                        <span className="font-bold text-zinc-100 flex items-center gap-1.5">
-                          <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse shrink-0" />
-                          Analisador de Sinal & Canal
-                        </span>
-                        <span className="text-[8.5px] text-zinc-500 font-mono mt-0.5 truncate max-w-[170px]">
-                          Célula vinculada a: {mainSignal.router.name}
-                        </span>
-                      </div>
-                      <span className="font-mono text-[8.5px] text-zinc-500 bg-zinc-900 px-1.5 py-0.5 rounded leading-none">
-                        {((hoverInfo.x * gridScale) / 200).toFixed(1)}m, {((hoverInfo.y * gridScale) / 200).toFixed(1)}m
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <div className="bg-zinc-900/40 p-2 rounded-lg border border-zinc-900/60">
-                        <span className="block text-[8px] text-zinc-500 font-mono tracking-wider uppercase font-semibold">Sinal (RSSI)</span>
-                        <strong className={`block text-xs mt-0.5 font-bold ${rssiColor}`}>{mainSignal.rssi} dBm</strong>
-                        <span className="block text-[7.5px] text-zinc-500 mt-0.5">{rssiLabel}</span>
-                      </div>
-
-                      <div className="bg-zinc-900/40 p-2 rounded-lg border border-zinc-900/60">
-                        <span className="block text-[8px] text-zinc-500 font-mono tracking-wider uppercase font-semibold">Frequência / Canal</span>
-                        <strong className="block text-xs mt-0.5 font-bold text-blue-400">{mainBand}</strong>
-                        <span className="block text-[7.5px] text-zinc-500 mt-0.5">Canal {mainCh}</span>
-                      </div>
-                    </div>
-
-                    <div className="bg-zinc-900/20 p-2 rounded-lg border border-zinc-900/40 space-y-1.5">
-                      <div className="flex justify-between items-center text-[8.5px]">
-                        <span className="text-zinc-500 font-mono uppercase font-semibold">Relação Sinal-Ruído (SINR)</span>
-                        <strong className={`font-mono ${sinr < 10 ? 'text-rose-400' : sinr < 22 ? 'text-amber-400' : 'text-emerald-400'}`}>
-                          {sinr.toFixed(1)} dB
-                        </strong>
-                      </div>
-                      <div className="text-[8px] text-zinc-400 leading-normal">
-                        Status do Espectro: <strong className={sinrColor}>{sinrLabel}</strong>
-                      </div>
-                      
-                      {(coChannelCount > 0 || adjChannelCount > 0) ? (
-                        <div className="text-[7.5px] bg-rose-950/15 border border-rose-950/20 p-1.5 rounded text-rose-300 leading-tight space-y-0.5">
-                          {coChannelCount > 0 && (
-                            <p>⛈️ <strong>{coChannelCount} interferidor(es) co-canal</strong> ativo(s) neste canal!</p>
-                          )}
-                          {adjChannelCount > 0 && (
-                            <p>⚠️ <strong>{adjChannelCount} rede(s) adjacente(s)</strong> gerando colisão!</p>
-                          )}
-                          <p className="text-zinc-500 font-medium italic mt-0.5">Isto causa perda de pacotes e jitter (batimento oscilante).</p>
-                        </div>
-                      ) : (
-                        <div className="text-[8px] text-emerald-400/80 flex items-center gap-1">
-                          ✨ Canal de frequência perfeitamente limpo e isolado!
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="bg-zinc-900/40 p-2 rounded-lg border border-zinc-900/60 space-y-1.5">
-                      <div className="flex justify-between text-[8px] font-mono tracking-wider uppercase text-zinc-500 font-semibold">
-                        <span>Velocidade Útil Estimada</span>
-                        <span className="text-zinc-300 font-bold">{speedMbps} Mbps / {theoreticalMax} Mbps</span>
-                      </div>
-
-                      <div className="h-1.5 bg-zinc-900 rounded-full overflow-hidden flex">
-                        <div 
-                          className={`h-full rounded-full transition-all duration-300 ${
-                            efficiencyPercent > 70 
-                              ? 'bg-emerald-500' 
-                              : efficiencyPercent > 35 
-                                ? 'bg-amber-500' 
-                                : 'bg-rose-500 shadow-[0_0_8px_rgba(239,68,68,0.5)]'
-                          }`}
-                          style={{ width: `${efficiencyPercent}%` }}
-                        />
-                      </div>
-
-                      <div className="flex justify-between text-[7.5px] text-zinc-500 leading-none">
-                        <span>Eficiência: <strong>{efficiencyPercent}%</strong></span>
-                        <span>Colisões / Retransmissões: <strong className={collisionRate > 40 ? 'text-rose-400 font-bold' : ''}>{collisionRate}%</strong></span>
-                      </div>
-                    </div>
-
-                    {efficiencyPercent < 50 && (
-                      <div className="text-[7.5px] text-zinc-500 italic leading-snug border-t border-zinc-900/65 pt-1.5">
-                        💡 <strong>Dica Didática:</strong> {coChannelCount > 0 
-                          ? 'Gargalo de RF co-canal! Mude um dos roteadores para canais livres ou clique em "Otimizar Canais" para eliminar sobreposição!'
-                          : 'Sinal degradado por materiais físicos. Tente aproximar ou use canal de 5GHz.'}
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
 
               <div className="absolute bottom-0 left-0 right-0 h-4 bg-zinc-950/85 backdrop-blur-sm flex items-center justify-between px-3 text-[9px] font-mono text-zinc-400 rounded-b-xl z-20 select-none">
                 {hoverInfo ? (
@@ -1955,28 +1846,45 @@ export default function App() {
 
                       </div>
                     </div>
-
                   </div>
                 )}
 
                 {/* 2. active routers panel */}
                 {panel.id === 'routers' && (
                   <div className="space-y-4">
-                    {/* Add router shortcut helper */}
-                    <div className="flex gap-2">
-                      <button
-                        onClick={handleAddRouterHot}
-                        className="flex-1 py-1.5 px-3 border border-dashed border-blue-800/80 bg-blue-950/20 hover:bg-blue-950/40 hover:border-blue-500 rounded-lg text-[11px] font-bold text-blue-400 flex items-center justify-center gap-1 transition select-none"
-                        title="Adicionar um novo roteador na tela"
-                      >
-                        <Plus size={13} /> Novo Roteador
-                      </button>
+                    {/* Add router and client shortcut helpers */}
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          onClick={handleAddRouterHot}
+                          className={`py-1.5 px-2 border border-dashed rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition select-none cursor-pointer ${
+                            selectedTool === 'source'
+                              ? 'border-blue-500 bg-blue-950/40 text-blue-300'
+                              : 'border-blue-800/60 bg-blue-950/10 hover:bg-blue-950/20 hover:border-blue-500 text-blue-400'
+                          }`}
+                          title="Instalar novo ponto de Wi-Fi"
+                        >
+                          <Plus size={13} /> Roteador
+                        </button>
+                        <button
+                          onClick={handleAddClientHot}
+                          className={`py-1.5 px-2 border border-dashed rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition select-none cursor-pointer ${
+                            selectedTool === 'client'
+                              ? 'border-amber-500 bg-amber-950/40 text-amber-300'
+                              : 'border-zinc-800 bg-zinc-950/20 hover:bg-zinc-950/30 hover:border-amber-500 text-amber-500 hover:text-amber-400'
+                          }`}
+                          title="Carregar novo dispositivo móvel de cliente"
+                        >
+                          <Plus size={13} /> Cliente
+                        </button>
+                      </div>
+
                       <button
                         onClick={handleSuggestBestRouterLocation}
-                        className="flex-1 py-1.5 px-3 bg-emerald-950/30 hover:bg-emerald-950/60 border border-emerald-900/80 text-emerald-400 hover:text-emerald-300 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition select-none"
+                        className="w-full py-1.5 px-3 bg-emerald-950/30 hover:bg-emerald-950/60 border border-emerald-900/80 text-emerald-400 hover:text-emerald-300 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition select-none cursor-pointer"
                         title="Calcular o melhor ponto estratégico para cobrir esta planta"
                       >
-                        <Sparkles size={13} className="animate-pulse shrink-0" /> Sugerir Ponto Ideal
+                        <Sparkles size={13} className="animate-pulse shrink-0" /> Sugerir Ponto Ideal Wi-Fi
                       </button>
                     </div>
 
@@ -2322,6 +2230,67 @@ export default function App() {
                         })()}
                       </div>
                     )}
+
+                    {/* Dispositivos Clientes */}
+                    <div className="border-t border-zinc-900 pt-3 mt-1.5 space-y-2">
+                      <div className="flex justify-between items-center select-none border-b border-zinc-900/30 pb-1.5">
+                        <span className="text-[10px] text-zinc-500 font-mono tracking-wider uppercase font-semibold">Dispositivos Clientes ({clients.length}):</span>
+                        {clients.length > 0 && (
+                          <button
+                            onClick={() => {
+                              setClients([]);
+                              setSelectedClientId(null);
+                            }}
+                            className="text-[9px] text-zinc-500 hover:text-rose-400 font-medium transition cursor-pointer"
+                          >
+                            Limpar Clientes
+                          </button>
+                        )}
+                      </div>
+
+                      {clients.length === 0 ? (
+                        <p className="text-zinc-650 text-[11px] text-center p-2.5 italic bg-zinc-950/20 rounded-lg border border-zinc-950/45 select-none">Nenhum cliente ativo. Use o botão "+ Novo Cliente" para adicionar.</p>
+                      ) : (
+                        <div className="space-y-1.5 max-h-[140px] overflow-y-auto custom-scrollbar pr-0.5 select-none">
+                          {clients.map((c) => {
+                            const isSel = selectedClientId === c.id;
+                            return (
+                              <div
+                                key={c.id}
+                                onClick={() => openAnalyzerPanelForClient(c)}
+                                className={`p-2 rounded-xl border transition cursor-pointer flex items-center justify-between ${
+                                  isSel
+                                    ? 'border-amber-600 bg-amber-950/15'
+                                    : 'border-zinc-900 bg-zinc-950/25 hover:border-zinc-800'
+                                }`}
+                              >
+                                <div className="flex items-center gap-1.5 truncate">
+                                  <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
+                                  <span className="text-[11px] font-semibold text-zinc-200 truncate">{c.name}</span>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <span className="font-mono text-[9.5px] text-zinc-500 font-medium">({c.x}, {c.y})</span>
+                                  <button
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      setClients(prev => prev.filter(item => item.id !== c.id));
+                                      if (selectedClientId === c.id) {
+                                        setSelectedClientId(null);
+                                      }
+                                    }}
+                                    className="p-1 text-zinc-650 hover:text-rose-400 transition cursor-pointer"
+                                    title="Remover cliente"
+                                  >
+                                    <Trash2 size={11} />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
                   </div>
                 )}
 
@@ -2535,6 +2504,277 @@ export default function App() {
                     </p>
                   </div>
                 )}
+
+                {/* 6. Client Signal & Channel Analyzer floating panel option */}
+                {panel.id === 'analyzer' && (() => {
+                  const activeClient = clients.find(c => c.id === selectedClientId);
+                  
+                  if (!activeClient) {
+                    return (
+                      <div className="p-3.5 text-center text-zinc-500 italic text-xs leading-normal">
+                        Nenhum receptor selecionado. Clique em algum marcador laranja do cliente 📱 no mapa para sintonizar a física de sinal real.
+                      </div>
+                    );
+                  }
+
+                  const activeRouters = routers.filter(r => r.enabled);
+                  const clientDbVal = getIntensityAt(activeClient.x, activeClient.y);
+
+                  if (activeRouters.length === 0) {
+                    return (
+                      <div className="p-4 space-y-2 text-center select-none">
+                        <p className="text-amber-500 font-semibold text-xs leading-none">Roteadores Inativos</p>
+                        <p className="text-zinc-500 text-[11px] leading-relaxed">
+                          Para analisar a qualidade de canal e sinal de <strong>{activeClient.name}</strong>, adicione e ative algum roteador na planta.
+                        </p>
+                      </div>
+                    );
+                  }
+
+                  // Find distances/metrics to all routers
+                  const scale = gridScale / 200;
+                  const routerDistances = activeRouters.map(r => {
+                    const dx = r.x - activeClient.x;
+                    const dy = r.y - activeClient.y;
+                    const theoreticalDist = Math.sqrt(dx * dx + dy * dy) * scale;
+                    return { router: r, distM: theoreticalDist };
+                  });
+
+                  // Log-distance indoor RSSI calculation
+                  const calculateRssiAt = (cx: number, cy: number, router: RouterSource) => {
+                    const dx = (router.x - cx) * scale;
+                    const dy = (router.y - cy) * scale;
+                    const distance = Math.max(0.6, Math.sqrt(dx * dx + dy * dy));
+
+                    const is5G = router.frequencyBand === '5GHz';
+                    const baseLoss = is5G ? 54 : 49;
+                    const pathLossExponent = 2.4;
+                    const pathLoss = baseLoss + 10 * pathLossExponent * Math.log10(distance);
+                    const txPowerDb = 10 * Math.log10(Math.max(0.01, router.power)) + 30;
+
+                    let wallAttenuation = 0;
+                    const engine = engineRef.current;
+                    if (engine) {
+                      const steps = Math.max(Math.abs(router.x - cx), Math.abs(router.y - cy));
+                      const visited = new Set<number>();
+                      for (let i = 0; i <= steps; i++) {
+                        const t = steps === 0 ? 0 : i / steps;
+                        const px = Math.round(router.x + (cx - router.x) * t);
+                        const py = Math.round(router.y + (cy - router.y) * t);
+                        const idx = py * 200 + px;
+                        if (idx >= 0 && idx < 200 * 130) {
+                          if (visited.has(idx)) continue;
+                          visited.add(idx);
+                          const code = engine.obstacle[idx];
+                          if (code !== 0) {
+                            if (code === 1) wallAttenuation += 4.0;
+                            else if (code === 2) wallAttenuation += 2.0;
+                            else if (code === 3) wallAttenuation += 9.0;
+                            else if (code === 4) wallAttenuation += 16.0;
+                          }
+                        }
+                      }
+                    }
+
+                    const rssi = txPowerDb - pathLoss - wallAttenuation;
+                    return Math.max(-95, Math.min(-30, rssi));
+                  };
+
+                  const estimatedSignals = activeRouters.map(r => {
+                    const estRssi = calculateRssiAt(activeClient.x, activeClient.y, r);
+                    const distInfo = routerDistances.find(rd => rd.router.id === r.id);
+                    return { router: r, estRssi, distM: distInfo ? distInfo.distM : 1 };
+                  });
+
+                  // Sort to find strongest
+                  estimatedSignals.sort((a, b) => b.estRssi - a.estRssi);
+
+                  // Connect to the strongest physical signal
+                  const primaryEst = estimatedSignals[0].estRssi;
+                  const clientSignals = estimatedSignals.map((sig, sidx) => {
+                    let rssi = clientDbVal;
+                    if (sidx > 0) {
+                      const diff = sig.estRssi - primaryEst;
+                      rssi = Math.max(-95, Math.min(-30, clientDbVal + diff));
+                    }
+                    return {
+                      router: sig.router,
+                      rssi: Math.round(rssi),
+                      distM: sig.distM
+                    };
+                  });
+
+                  const bestSignal = clientSignals[0];
+                  const mainBand = bestSignal.router.frequencyBand || (bestSignal.router.frequency < 4.0 ? '2.4GHz' : '5GHz');
+                  const mainCh = bestSignal.router.channel || (mainBand === '2.4GHz' ? 6 : 36);
+
+                  // SINR calculations
+                  const P_S = Math.pow(10, bestSignal.rssi / 10);
+                  let p_co = 0;
+                  let p_adj = 0;
+                  let coChannelCount = 0;
+                  let adjChannelCount = 0;
+
+                  clientSignals.slice(1).forEach(sig => {
+                    const b = sig.router.frequencyBand || (sig.router.frequency < 4.0 ? '2.4GHz' : '5GHz');
+                    const ch = sig.router.channel || (b === '2.4GHz' ? 6 : 36);
+
+                    if (b === mainBand) {
+                      if (ch === mainCh) {
+                        p_co += Math.pow(10, sig.rssi / 10);
+                        coChannelCount++;
+                      } else if (mainBand === '2.4GHz' && Math.abs(ch - mainCh) < 5) {
+                        const overlapFactor = 1.0 - Math.abs(ch - mainCh) / 5;
+                        p_adj += Math.pow(10, sig.rssi / 10) * overlapFactor;
+                        adjChannelCount++;
+                      }
+                    }
+                  });
+
+                  const P_N = Math.pow(10, -95 / 10);
+                  const totalInterferencePlusNoise = p_co + p_adj + P_N;
+                  const sinrRatio = P_S / totalInterferencePlusNoise;
+                  const sinr = 10 * Math.log10(sinrRatio);
+
+                  const rssiFactor = Math.max(0.0, Math.min(1.0, (bestSignal.rssi - (-85)) / 55));
+                  
+                  let qualityMultiplier = 1.0;
+                  if (sinr >= 25) qualityMultiplier = 1.0;
+                  else if (sinr >= 12) qualityMultiplier = 0.4 + (sinr - 12) * (0.6 / 13);
+                  else if (sinr >= 0) qualityMultiplier = 0.05 + sinr * (0.35 / 12);
+                  else qualityMultiplier = 0.02;
+
+                  const activeSharingCount = clientSignals.slice(1).filter(sig => {
+                    const b = sig.router.frequencyBand || (sig.router.frequency < 4.0 ? '2.4GHz' : '5GHz');
+                    const ch = sig.router.channel || (b === '2.4GHz' ? 6 : 36);
+                    return b === mainBand && ch === mainCh && sig.rssi >= -82;
+                  }).length;
+
+                  const airtimeMultiplier = 1 / (1 + activeSharingCount);
+                  const efficiencyPercent = Math.round(rssiFactor * qualityMultiplier * airtimeMultiplier * 100);
+                  const theoreticalMax = mainBand === '2.4GHz' ? 300 : 866;
+                  const speedMbps = Math.round((efficiencyPercent / 100) * theoreticalMax);
+                  const collisionRate = Math.round((1.0 - qualityMultiplier) * 100);
+
+                  let rssiLabel = 'Excelente (HD Video)';
+                  let rssiColor = 'text-emerald-400';
+                  if (bestSignal.rssi < -80) { rssiLabel = 'Muito Fraco / Quedas'; rssiColor = 'text-rose-455'; }
+                  else if (bestSignal.rssi < -70) { rssiLabel = 'Instável / Oscilante'; rssiColor = 'text-amber-500'; }
+                  else if (bestSignal.rssi < -55) { rssiLabel = 'Bom / Estável'; rssiColor = 'text-green-400'; }
+
+                  let sinrLabel = 'Sem Ruídos de Canal';
+                  let sinrColor = 'text-emerald-400';
+                  if (sinr < 5) { sinrLabel = 'Alto Congestionamento'; sinrColor = 'text-rose-400 font-bold'; }
+                  else if (sinr < 15) { sinrLabel = 'Ruídos Limítrofes'; sinrColor = 'text-amber-400'; }
+                  else if (sinr < 25) { sinrLabel = 'Zona Segura'; sinrColor = 'text-green-400'; }
+
+                  return (
+                    <div className="space-y-3.5 text-xs select-none p-1">
+                      {/* Name badge */}
+                      <div className="flex justify-between items-center bg-slate-950 p-2 rounded-lg border border-slate-900">
+                        <span className="font-bold text-zinc-105 flex items-center gap-1.5 leading-none">
+                          <span className="w-2.5 h-2.5 rounded-full bg-amber-500 shrink-0" />
+                          {activeClient.name}
+                        </span>
+                        <span className="text-[10px] font-mono text-zinc-400 bg-slate-900 border border-slate-800 px-1.5 py-0.5 rounded">
+                          Grid: ({activeClient.x}, {activeClient.y})
+                        </span>
+                      </div>
+
+                      {/* Distance metric card */}
+                      <div className="bg-blue-950/25 border border-blue-900/40 p-2.5 rounded-lg space-y-2">
+                        <div className="flex justify-between items-center text-[11px] border-b border-blue-950/40 pb-1.5">
+                          <span className="text-zinc-400 font-semibold">Roteador Conectado:</span>
+                          <span className="font-bold text-blue-400 truncate max-w-[150px]">{bestSignal.router.name}</span>
+                        </div>
+                        
+                        <div className="grid grid-cols-2 gap-2 text-[10px]">
+                          <div>
+                            <span className="text-zinc-500 block">Frequência Wi-Fi:</span>
+                            <span className="font-bold text-zinc-200">{mainBand} (Ch {mainCh})</span>
+                          </div>
+                          <div>
+                            {/* REQUIRED METRIC: distance in meters to nearest router */}
+                            <span className="text-zinc-500 block">Distância de Ligação:</span>
+                            <span className="font-bold text-emerald-400 bg-emerald-950/45 px-1 rounded font-mono">
+                              {bestSignal.distM.toFixed(2)} metros
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Signal and status cards */}
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="bg-slate-900/40 p-2 rounded-lg border border-slate-900/60">
+                          <span className="block text-[10.5px] text-zinc-500 font-semibold mb-0.5">Sinal (RSSI)</span>
+                          <strong className={`block text-xs font-mono font-bold ${rssiColor}`}>{bestSignal.rssi} dBm</strong>
+                          <span className="block text-[9px] text-zinc-500 mt-0.5 leading-tight">{rssiLabel}</span>
+                        </div>
+
+                        <div className="bg-slate-950/40 p-2 rounded-lg border border-slate-900/60 font-mono">
+                          <span className="block text-[10.5px] text-zinc-505 font-sans font-semibold mb-0.5">SNR (Espectro)</span>
+                          <strong className={`block text-xs font-mono font-bold ${sinr < 10 ? 'text-rose-400' : 'text-emerald-400'}`}>{sinr.toFixed(1)} dB</strong>
+                          <span className="block text-[9px] text-zinc-500 font-sans mt-0.5 leading-tight">{sinrLabel}</span>
+                        </div>
+                      </div>
+
+                      {/* Speed graph estimator */}
+                      <div className="bg-slate-900/40 p-2.5 rounded-lg border border-slate-900/60 space-y-1.5">
+                        <div className="flex justify-between items-center text-[10px] font-mono uppercase font-semibold text-zinc-400">
+                          <span>Velocidade Estimada:</span>
+                          <span className="text-white font-bold font-mono">{speedMbps} Mbps / {theoreticalMax} Mbps</span>
+                        </div>
+
+                        <div className="h-1.5 bg-slate-950 rounded-full overflow-hidden flex border border-slate-900 p-0.5">
+                          <div 
+                            className={`h-full rounded-full transition-all duration-300 ${
+                              efficiencyPercent > 65 
+                                ? 'bg-emerald-500' 
+                                : efficiencyPercent > 35 
+                                  ? 'bg-amber-500' 
+                                  : 'bg-rose-500'
+                            }`}
+                            style={{ width: `${efficiencyPercent}%` }}
+                          />
+                        </div>
+
+                        <div className="flex justify-between text-[9px] text-zinc-500">
+                          <span>Eficiência real: <strong className="text-zinc-300">{efficiencyPercent}%</strong></span>
+                          <span>Retransmissões: <strong className={collisionRate > 40 ? 'text-rose-455 font-bold' : 'text-zinc-350'}>{collisionRate}%</strong></span>
+                        </div>
+                      </div>
+
+                      {/* Warnings if other channels interfere */}
+                      {(coChannelCount > 0 || adjChannelCount > 0) && (
+                        <div className="text-[10px] bg-amber-950/20 border border-amber-900/30 p-2 rounded-lg text-amber-300 leading-normal space-y-1">
+                          <span className="font-bold block">⚠️ Conflitos de Canal Encontrados:</span>
+                          {coChannelCount > 0 && (
+                            <p>⛈️ {coChannelCount} rede(s) co-canal operando no canal {mainCh}. Reduz o tempo de transmissão aérea (Airtime).</p>
+                          )}
+                          {adjChannelCount > 0 && (
+                            <p>⚡ Outros {adjChannelCount} sinal(is) adjacente(s) sobrepostos causam colisões físicas de ondas de rádio.</p>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Distance metric to other active routers (if multiple) */}
+                      {clientSignals.length > 1 && (
+                        <div className="space-y-1 border-t border-slate-900 pt-2 text-[10px]">
+                          <span className="text-slate-500 font-semibold block">Outros roteadores visíveis ({clientSignals.length - 1}):</span>
+                          <div className="space-y-1">
+                            {clientSignals.slice(1).map((cs, idx) => (
+                              <div key={idx} className="flex justify-between items-center text-zinc-405 bg-slate-950/40 px-2 py-1 rounded border border-slate-900">
+                                <span className="truncate max-w-[130px] font-medium text-slate-350">{cs.router.name}</span>
+                                <span className="font-mono text-zinc-500 text-[9px]">Dist: {cs.distM.toFixed(1)}m, {cs.rssi} dBm</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                    </div>
+                  );
+                })()}
               </FloatingPanel>
             ))}
 

@@ -103,7 +103,15 @@ export interface RouterSource {
   frequencyBand?: '2.4GHz' | '5GHz'; // Operational band
 }
 
-export type ToolType = 'move' | 'source' | 'wood' | 'glass' | 'brick' | 'concrete' | 'eraser';
+export type ToolType = 'move' | 'source' | 'client' | 'wood' | 'glass' | 'brick' | 'concrete' | 'eraser';
+
+export interface ClientDevice {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  color: string;
+}
 
 export type VisualizationMode = 'waves' | 'heatmap' | 'blended';
 

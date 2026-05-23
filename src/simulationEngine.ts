@@ -1,4 +1,4 @@
-import { MaterialType, MATERIALS, RouterSource, SimulationStats, VisualizationMode } from './types';
+import { MaterialType, MATERIALS, RouterSource, SimulationStats, VisualizationMode, ClientDevice } from './types';
 
 export class SimulationEngine {
   public width: number;
@@ -755,7 +755,9 @@ export class SimulationEngine {
     drawStart: { x: number; y: number } | null,
     drawEnd: { x: number; y: number } | null,
     selectedMaterial: MaterialType,
-    selectedRouterId?: string | null
+    selectedRouterId?: string | null,
+    clients?: ClientDevice[],
+    selectedClientId?: string | null
   ): void {
     const w = this.width;
     const h = this.height;
@@ -1091,6 +1093,12 @@ export class SimulationEngine {
         ctx.arc(drawEnd.x, drawEnd.y, 6, 0, Math.PI * 2);
         ctx.strokeStyle = '#a855f7';
         ctx.stroke();
+      } else if (selectedTool === 'client') {
+        // Show Client placement guide
+        ctx.beginPath();
+        ctx.arc(drawEnd.x, drawEnd.y, 6, 0, Math.PI * 2);
+        ctx.strokeStyle = '#f59e0b';
+        ctx.stroke();
       }
       ctx.restore();
     }
@@ -1135,6 +1143,53 @@ export class SimulationEngine {
       ctx.fillText('💡 Ponto Ideal Wi-Fi', sp.x + 5, sp.y + 1.2);
       
       ctx.restore();
+    }
+
+    // 6. Draw Client Devices on the map
+    if (clients) {
+      clients.forEach((cli) => {
+        const isSelected = selectedClientId && cli.id === selectedClientId;
+        const pulse = Math.sin(this.time * 0.12) * 1.2;
+
+        ctx.save();
+
+        // Pulsing amber halo loop
+        ctx.beginPath();
+        ctx.arc(cli.x, cli.y, 4.5 + pulse, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(245, 158, 11, 0.45)';
+        ctx.lineWidth = 0.55;
+        ctx.stroke();
+
+        // White selection halo
+        if (isSelected) {
+          ctx.beginPath();
+          ctx.arc(cli.x, cli.y, 7.0, 0, Math.PI * 2);
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 0.65;
+          ctx.setLineDash([1.5, 1.0]);
+          ctx.stroke();
+        }
+
+        // Core marker circle
+        ctx.beginPath();
+        ctx.arc(cli.x, cli.y, 1.6, 0, Math.PI * 2);
+        ctx.fillStyle = '#f59e0b'; // amber-500
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 0.6;
+        ctx.stroke();
+
+        // Label
+        ctx.fillStyle = isSelected ? '#ffffff' : '#fcd34d';
+        ctx.font = 'bold 3.8px sans-serif';
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.95)';
+        ctx.shadowBlur = 3.0;
+        ctx.shadowOffsetX = 0.5;
+        ctx.shadowOffsetY = 0.5;
+        
+        ctx.fillText(`📱 ${cli.name}`, cli.x + 5, cli.y + 1.2);
+        ctx.restore();
+      });
     }
   }
 
